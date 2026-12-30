@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "kernel32.dll" in m.imports("story",exe)
     assert m.scan("story",exe)[0] == {"vcrun2022"}
     with patch("builtins.input",return_value="no"), patch.object(m,"run") as command:
-        assert not m.packages(["基础工具"])
+        assert not m.packages(["Base tools"])
         command.assert_not_called()
     prefix = m.root/"prefixes/story"
     folder = prefix/"drive_c/windows/system32"

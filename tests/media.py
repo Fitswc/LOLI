@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as tmp:
     original = m.digest(source)
     assert m.media_files(folder)==[source,other]
     media = m.inspect_media(folder,[source])
-    assert media["state"]=="文件解码通过",media
+    assert media["state"]=="Files decoded successfully",media
     m.convert_game("story",None,"video")
     copy = Path(m.config("video")["exe"]).parent
     for path in (source,other):
@@ -40,18 +40,18 @@ with tempfile.TemporaryDirectory() as tmp:
             assert not m.config("bad") and not (m.root/"copies/bad").exists()
     source.write_bytes(source.read_bytes()[:48])
     broken = m.inspect_media(folder,[source])
-    assert broken["state"]=="视频无法播放" and broken["files"][0]["errors"]
-    warning = m.diagnose(dict(result="画面变化",frames=9),["!video err:quartz: unknown"]*2)
-    assert warning["result"]=="画面变化" and len(warning["media_errors"])==1
-    failure = m.diagnose(dict(result="未检测到稳定窗口"),["!video missing decoder: ASF","test.dll"])
-    assert failure["startup"]=="游戏未能启动" and failure["video"]=="视频播放异常"
+    assert broken["state"]=="Video unplayable" and broken["files"][0]["errors"]
+    warning = m.diagnose(dict(result="Display changed",frames=9),["!video err:quartz: unknown"]*2)
+    assert warning["result"]=="Display changed" and len(warning["media_errors"])==1
+    failure = m.diagnose(dict(result="No stable window detected"),["!video missing decoder: ASF","test.dll"])
+    assert failure["startup"]=="Game failed to start" and failure["video"]=="Video playback issue"
     assert failure["dlls"]==["test.dll"]
     with patch.object(m,"decode",side_effect=[None,ValueError("missing decoder")]):
-        assert m.inspect_media(folder,[other])["state"]=="视频播放异常"
-    missing = dict(missing=["asfdemux"],state="视频无法播放",files=[])
+        assert m.inspect_media(folder,[other])["state"]=="Video playback issue"
+    missing = dict(missing=["asfdemux"],state="Video unplayable",files=[])
     with patch.object(m,"inspect_media",side_effect=[missing,media]) as check, \
          patch.object(m,"packages",return_value=True) as install, \
-         patch.object(m,"candidates",return_value=[("当前配置",{})]), \
+         patch.object(m,"candidates",return_value=[("Current settings",{})]), \
          patch.object(m,"trial",return_value=warning),patch("builtins.input",return_value="yes"):
         report = m.search("story")
         assert check.call_count==2 and install.call_count==1
@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with patch.object(m,"media_files",return_value=[]),patch.object(m,"imports",return_value=set()), \
          patch.object(m,"inspect_media",side_effect=[missing,media]), \
          patch.object(m,"packages",return_value=True) as install, \
-         patch.object(m,"candidates",return_value=[("当前配置",{})]), \
+         patch.object(m,"candidates",return_value=[("Current settings",{})]), \
          patch.object(m,"trial",side_effect=[failure,warning]) as trial,patch("builtins.input",return_value="yes"):
         report = m.search("story")
         assert install.call_count==1 and trial.call_count==2 and report["best"]==2

@@ -64,7 +64,7 @@ pub fn run(mode: &str, args: Vec<OsString>) -> ExitCode {
             .iter()
             .any(|arg| arg == "-audio_on" || arg == "-audio_off")
     {
-        eprintln!("声音开关只能在命令末尾指定一次。");
+        eprintln!("Specify audio mode only once, at the end.");
         return ExitCode::from(2);
     }
     let (size, app) = match params {
@@ -107,7 +107,7 @@ pub(crate) fn spawn(cmd: &mut Command) -> io::Result<Child> {
     cmd.spawn().map_err(|err| {
         io::Error::new(
             err.kind(),
-            format!("无法启动 {:?}，{err}", cmd.get_program()),
+            format!("Cannot start {:?}: {err}", cmd.get_program()),
         )
     })
 }
@@ -117,7 +117,7 @@ pub(crate) fn game_dir() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .map(|p| p.join("loli-game"))
-        .ok_or_else(|| io::Error::other("缺少 XDG_RUNTIME_DIR，请检查 systemd 用户会话"))
+        .ok_or_else(|| io::Error::other("Missing XDG_RUNTIME_DIR. Check the systemd user session"))
 }
 
 fn attach(viewer: Option<crate::terminal::Viewer>) -> io::Result<ExitStatus> {
@@ -125,13 +125,13 @@ fn attach(viewer: Option<crate::terminal::Viewer>) -> io::Result<ExitStatus> {
     // Keep the exit code readable even after systemd removes the runtime directory.
     let mut exit = fs::File::open(dir.join("exit")).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
-            io::Error::other("没有可连接的游戏，请用 loli status 检查状态")
+            io::Error::other("No game to attach to. Check loli status")
         } else {
             e
         }
     })?;
     exit.try_lock().map_err(|e| match e {
-        fs::TryLockError::WouldBlock => io::Error::other("已有终端连接游戏"),
+        fs::TryLockError::WouldBlock => io::Error::other("Another terminal is attached"),
         fs::TryLockError::Error(e) => e,
     })?;
     let viewer = match viewer {
@@ -191,7 +191,7 @@ fn launch(mode: &str, args: &[OsString], interactive: bool) -> io::Result<ExitSt
         let status = cmd.status()?;
         if !status.success() {
             return Err(io::Error::other(
-                "游戏启动失败，已有会话请用 loli attach，日志见 journalctl --user -u loli-game",
+                "Game failed to start. Use loli attach for an existing session. See journalctl --user -u loli-game",
             ));
         }
         return attach(viewer);
@@ -199,7 +199,7 @@ fn launch(mode: &str, args: &[OsString], interactive: bool) -> io::Result<ExitSt
     // The headless worker stops on one byte or EOF. A PTY can send Enter to return.
     let manual = !interactive && io::stdin().is_terminal();
     if manual {
-        println!("无头程序运行期间按回车结束本次运行。");
+        println!("Press Enter to stop the headless program.");
     }
     let mut unit = spawn(
         cmd.stdout(if interactive {
@@ -225,7 +225,7 @@ fn launch(mode: &str, args: &[OsString], interactive: bool) -> io::Result<ExitSt
             .trim_end()
             .strip_prefix("LOLI_VNC_SOCKET=")
             .filter(|s| s.starts_with('/'))
-            .ok_or_else(|| io::Error::other("未收到私有 WayVNC 套接字路径"))?;
+            .ok_or_else(|| io::Error::other("Missing private WayVNC socket path"))?;
         crate::terminal::view(&viewer, path.as_ref())
     });
     drop(keep_alive);
@@ -239,7 +239,7 @@ fn launch(mode: &str, args: &[OsString], interactive: bool) -> io::Result<ExitSt
 
 pub(crate) fn running(child: &mut Child, name: &str) -> io::Result<()> {
     if let Some(status) = child.try_wait()? {
-        return Err(io::Error::other(format!("{name} 提前退出 ({status})")));
+        return Err(io::Error::other(format!("{name} exited early ({status})")));
     }
     Ok(())
 }
@@ -253,7 +253,7 @@ pub(crate) fn wait_for(
     while !ready()? {
         running(child, name)?;
         if Instant::now() >= deadline {
-            return Err(io::Error::other(format!("{name} 启动超时")));
+            return Err(io::Error::other(format!("{name} timed out during startup")));
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -291,7 +291,7 @@ fn session(
     }
     let dir = PathBuf::from(
         env::var_os("RUNTIME_DIRECTORY")
-            .ok_or_else(|| io::Error::other("缺少 systemd 运行目录"))?,
+            .ok_or_else(|| io::Error::other("Missing systemd runtime directory"))?,
     );
     let config = dir.join("sway.conf");
     let ready = dir.join("display");
@@ -334,10 +334,10 @@ fn session(
     let display = fs::read_to_string(ready)?;
     let lines: Vec<_> = display.lines().collect();
     let [wayland, x11, ipc] = lines.as_slice() else {
-        return Err(io::Error::other("显示环境不完整"));
+        return Err(io::Error::other("Incomplete display environment"));
     };
     if lines.iter().any(|value| value.is_empty()) {
-        return Err(io::Error::other("请检查 Sway 和 Xwayland"));
+        return Err(io::Error::other("Check Sway and Xwayland"));
     }
     let command = |name: &OsStr| {
         let mut cmd = Command::new(name);
@@ -427,7 +427,9 @@ fn session(
         )?;
         loop {
             if let Some(status) = child.try_wait()? {
-                return Err(io::Error::other(format!("测试进程提前退出 {status}")));
+                return Err(io::Error::other(format!(
+                    "Test process exited early: {status}"
+                )));
             }
             if let Some(status) = observer.try_wait()? {
                 return Ok(status);
@@ -438,8 +440,8 @@ fn session(
     }
     let mut exit = if let Some(game) = &game {
         let file = fs::File::create_new(dir.join("exit"))?;
-        let notify =
-            env::var_os("NOTIFY_SOCKET").ok_or_else(|| io::Error::other("缺少 NOTIFY_SOCKET"))?;
+        let notify = env::var_os("NOTIFY_SOCKET")
+            .ok_or_else(|| io::Error::other("Missing NOTIFY_SOCKET"))?;
         UnixDatagram::unbound()?
             .send_to(format!("READY=1\nSTATUS={}", game.id).as_bytes(), notify)?;
         Some(file)

@@ -46,14 +46,14 @@ def enter():
 
 def sound():
     if sys.argv[2] != "on":
-        return "未测"
+        return "Not tested"
     try:
         samples = sp.check_output(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "pulse",
             "-server", "unix:"+os.environ["XDG_RUNTIME_DIR"]+"/pulse/native", "-i", "loli.monitor",
             "-t", "1", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], timeout=5)
-        return "有信号" if any(abs(x)>32 for x in memoryview(samples).cast("h")) else "采样静音"
+        return "Signal detected" if any(abs(x)>32 for x in memoryview(samples).cast("h")) else "Silent sample"
     except (OSError, sp.SubprocessError):
-        return "采集失败"
+        return "Capture failed"
 
 
 def observe():
@@ -68,7 +68,7 @@ def observe():
         views = list(windows(tree))
         if any(re.search(r"\b(error|exception|crash|fatal|wine debugger)\b|错误|エラー|异常",
                          v.get("name") or "", re.I) for v in views):
-            return dict(result="疑似错误弹窗")
+            return dict(result="Possible error dialog")
         if not views:
             frames.clear()
             continue
@@ -93,10 +93,10 @@ def observe():
         if len(frames) >= 9:
             changed = len(set(frames)) > 1
             response = sent and len(set(frames[:4])) == 1 and any(f != frames[3] for f in frames[4:])
-            result = "持续黑屏" if not visible else "画面变化" if changed else "画面静止，需确认"
+            result = "Persistent black screen" if not visible else "Display changed" if changed else "Static display, verify manually"
             return dict(result=result, frames=len(frames), audio=sound(),
-                        input="按键后画面变化" if response else "响应未确认" if sent else "未发送")
-    return dict(result="未检测到稳定窗口")
+                        input="Display changed after keypress" if response else "Response unconfirmed" if sent else "Not sent")
+    return dict(result="No stable window detected")
 
 
 Path(sys.argv[1]).write_text(json.dumps(observe()))

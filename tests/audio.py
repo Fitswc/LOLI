@@ -35,7 +35,7 @@ def capture(cmd, menu_home=None):
                     assert time.monotonic() < end and stream.poll() is None
                     time.sleep(0.05)
                 assert not select.select([stream.stdout], [], [], 0.1)[0]
-                play(menu_home, [], menu=[("运行中  story", "m\n"), ("已通知播放器", "q")])
+                play(menu_home, [], menu=[("Running  story", "m\n"), ("Player notified", "q")])
                 end = time.monotonic() + 8
             while data.count(b"OggS") < 30:
                 assert time.monotonic() < end, "Opus stream stalled"
@@ -45,7 +45,7 @@ def capture(cmd, menu_home=None):
                     data.extend(block)
             assert data.startswith(b"OggS") and b"OpusHead" in data
             busy = sp.run(["target/debug/loli", "audio"], capture_output=True, timeout=3)
-            assert busy.returncode == 1 and not busy.stdout and "已有音频连接".encode() in busy.stderr
+            assert busy.returncode == 1 and not busy.stdout and "Audio already connected".encode() in busy.stderr
         finally:
             stream.stdout.close()
             stream.wait(timeout=5)
@@ -94,6 +94,11 @@ if __name__ == "__main__":
                     other.terminate()
         finally:
             play(home, [((24, 96, 128), b"q")], attach=True)
-        assert b"ActiveState=inactive" in sp.check_output(["target/debug/loli", "status"])
+        # The SSH viewer may exit while systemd is still stopping the audio service.
+        deadline = time.monotonic() + 5
+        while b"ActiveState=deactivating" in (state := sp.check_output(["target/debug/loli", "status"])):
+            assert time.monotonic() < deadline, state
+            time.sleep(0.1)
+        assert b"ActiveState=inactive" in state, state
         stopped = sp.run(["target/debug/loli", "audio"], capture_output=True, timeout=3)
         assert stopped.returncode == 1 and not stopped.stdout

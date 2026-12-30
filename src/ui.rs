@@ -17,7 +17,7 @@ pub fn key(value: impl Display) -> String {
     style(format_args!("[{value}]"), "1;36")
 }
 
-// Menu labels use ASCII and full-width Chinese. Reserve two cells for other scripts.
+// Reserve two cells for non-ASCII characters in user data.
 fn cells(text: &str) -> usize {
     text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
 }
@@ -79,7 +79,7 @@ impl Page {
 
     pub fn field(&self, n: usize, label: &str, value: &str) {
         let gap = 12usize.saturating_sub(cells(label)).max(1);
-        let value = if value.is_empty() { "未设置" } else { value };
+        let value = if value.is_empty() { "Not set" } else { value };
         println!(
             "{}{} {label}{}{value}",
             if n < 10 { " " } else { "" },

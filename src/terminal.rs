@@ -39,11 +39,13 @@ enum Graphics {
 
 pub fn probe() -> io::Result<Viewer> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err(io::Error::other("请使用交互终端，SSH 连接请加 -t"));
+        return Err(io::Error::other(
+            "Use an interactive terminal. For SSH, use ssh -t",
+        ));
     }
     let farsee = crate::doctor::find("farsee").ok_or_else(|| {
         io::Error::other(
-            "PATH 中找不到 farsee，请先运行 bash scripts/build-farsee.sh 并将 target 加入 PATH",
+            "farsee missing from PATH. Run bash scripts/build-farsee.sh and add target to PATH",
         )
     })?;
     let saved = stty(&["-g"])?;
@@ -67,14 +69,14 @@ fn query_graphics() -> io::Result<Graphics> {
         used += stdin.read(&mut reply[used..])?;
         let bytes = &reply[..used];
         if bytes.contains(&3) {
-            return Err(io::Error::other("已取消终端检测"));
+            return Err(io::Error::other("Terminal detection cancelled"));
         }
         if bytes.ends_with(b"c") && bytes.windows(3).any(|w| w == b"\x1b[?") {
             break;
         }
     }
     parse_graphics(&String::from_utf8_lossy(&reply[..used])).ok_or_else(|| {
-        io::Error::other("未检测到 Kitty Graphics 或 Sixel，请用支持图形的终端通过 SSH 直连")
+        io::Error::other("Kitty Graphics or Sixel not detected. Connect directly via SSH with a supported terminal")
     })
 }
 
@@ -134,7 +136,7 @@ pub fn view(viewer: &Viewer, path: &Path) -> io::Result<ExitStatus> {
         ])
         .arg(format!("unix://{}", path.display()))
         .status()
-        .map_err(|err| io::Error::other(format!("无法启动 farsee，{err}")))
+        .map_err(|err| io::Error::other(format!("Cannot start farsee: {err}")))
 }
 
 #[test]

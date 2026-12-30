@@ -59,11 +59,11 @@ def play(home, steps, *args, attach=False, duplicate=False, expected_exit=0, aud
             buf.extend(block)
             if menu is not None:
                 prompts.extend(block)
-                if "程序已结束，按回车返回 › ".encode() in prompts:
+                if "Finished. Press Enter to go back > ".encode() in prompts:
                     os.write(master, b"\n")
-                    prompts[:] = prompts.replace("程序已结束，按回车返回 › ".encode(), b"")
-                assert "操作未正常完成，按回车返回".encode() not in prompts, prompts[-1200:]
-                if "选择游戏或操作 › ".encode() in prompts:
+                    prompts[:] = prompts.replace("Finished. Press Enter to go back > ".encode(), b"")
+                assert "Action failed. Press Enter to go back".encode() not in prompts, prompts[-1200:]
+                if "Select a game or action > ".encode() in prompts:
                     assert menu, prompts[-800:]
                     expected, keys = menu.pop(0)
                     assert expected.encode() in prompts, (expected, prompts[-800:])
@@ -91,7 +91,7 @@ def play(home, steps, *args, attach=False, duplicate=False, expected_exit=0, aud
                     steps.pop(0)
                     if key is None:
                         busy = subprocess.run(["target/debug/loli", "attach"], capture_output=True)
-                        assert busy.returncode == 1 and "已有终端".encode() in busy.stderr, busy
+                        assert busy.returncode == 1 and "Another terminal".encode() in busy.stderr, busy
                         # Drop the entire foreground PTY without a viewer quit command.
                         os.killpg(child.pid, signal.SIGHUP)
                         child.wait(timeout=5)

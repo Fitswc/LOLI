@@ -21,7 +21,7 @@ pub(crate) fn data_home() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| env::home_dir().map(|p| p.join(".local/share")))
-        .ok_or_else(|| io::Error::other("无法确定 Wine 数据目录"))?;
+        .ok_or_else(|| io::Error::other("Cannot locate Wine data directory"))?;
     let current = root.join("loli");
     let legacy = root.join("gge");
     // Keep existing prefixes and their Wine selection together after the rename.
@@ -38,7 +38,7 @@ fn wine_link(id: &OsStr) -> io::Result<PathBuf> {
 fn check_wine(path: &Path) -> io::Result<()> {
     if !path.is_absolute() || !crate::doctor::is_executable(path) {
         return Err(io::Error::other(format!(
-            "请指定可执行的 Wine 程序绝对路径，{}",
+            "Use an absolute path to a Wine executable: {}",
             path.display()
         )));
     }
@@ -50,7 +50,7 @@ fn configured_wine(link: &Path) -> io::Result<Option<PathBuf>> {
         Ok(path) => Ok(Some(path)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(io::Error::other(format!(
-            "无法读取 {}，{e}",
+            "Cannot read {}: {e}",
             link.display()
         ))),
     }
@@ -84,7 +84,7 @@ fn runtime_lock(root: &Path, shared: bool) -> io::Result<fs::File> {
     } else {
         file.try_lock()
     }
-    .map_err(|e| io::Error::other(format!("游戏或运行时管理正在使用，{e}")))?;
+    .map_err(|e| io::Error::other(format!("Game or runtime manager is busy: {e}")))?;
     Ok(file)
 }
 
@@ -102,7 +102,7 @@ pub fn manage(root: &Path, id: Option<&str>, exe: Option<&Path>, page: &str) -> 
     }
     if !cmd.status()?.success() {
         return Err(io::Error::other(
-            "兼容性管理失败，请检查上方提示及 Python 3.11+",
+            "Compatibility manager failed. Check the output above and Python 3.11+",
         ));
     }
     Ok(())
@@ -117,7 +117,9 @@ pub fn set_wine(id: &OsStr, value: &OsStr) -> io::Result<()> {
         .with_extension("toml")
         .try_exists()?
     {
-        return Err(io::Error::other("请先在游戏设置 11 重置图形后端"));
+        return Err(io::Error::other(
+            "Reset the graphics backend in game setting 11 first",
+        ));
     }
     let link = wine_link(id)?;
     // Only replace our links, including ones whose Wine installation was removed.
@@ -146,7 +148,7 @@ pub fn game_cwd(id: &OsStr) -> io::Result<bool> {
     match fs::symlink_metadata(&marker) {
         Ok(meta) if meta.is_dir() => Ok(true),
         Ok(_) => Err(io::Error::other(format!(
-            "工作目录设置异常，{}",
+            "Invalid working directory setting: {}",
             marker.display()
         ))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -175,7 +177,7 @@ pub fn executable(exe: &OsStr) -> io::Result<PathBuf> {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
     {
         return Err(io::Error::other(format!(
-            "请指定有效的游戏 .exe 文件，{}",
+            "Specify a valid game .exe file: {}",
             path.display()
         )));
     }
@@ -238,7 +240,9 @@ impl<'a> Game<'a> {
                     .keys()
                     .any(|dll| !prefix.join("drive_c/windows").join(dll).is_file())
             {
-                return Err(io::Error::other("图形安装不完整，请在游戏设置 11 重置"));
+                return Err(io::Error::other(
+                    "Incomplete graphics installation. Reset it in game setting 11",
+                ));
             }
             if proton.is_none() {
                 let order = match graphics.as_str() {
@@ -336,7 +340,7 @@ fn bind_directory(prefix: &Path, directory: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             if fs::read_link(&link).as_deref().ok() != Some(directory) {
                 return Err(io::Error::other(format!(
-                    "{} 已被占用，请为另一个游戏目录使用不同的游戏 ID",
+                    "{} is in use. Choose a different game ID for another folder",
                     link.display()
                 )));
             }

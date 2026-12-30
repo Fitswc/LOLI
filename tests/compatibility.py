@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert m.identify(exe) == engine
         for name in markers:
             (folder/name).unlink()
-    assert m.identify(exe) == "通用 Wine"
+    assert m.identify(exe) == "Generic Wine"
     (folder/"outside").symlink_to(home)
     refused(m.game_size,folder)
     (folder/"outside").unlink()
@@ -48,14 +48,14 @@ with tempfile.TemporaryDirectory() as tmp:
     (prefix/"original").touch()
     def cancel():
         raise KeyboardInterrupt
-    assert m.search("story",cancel)["state"] == "已取消"
+    assert m.search("story",cancel)["state"] == "Cancelled"
     assert m.config("story")==cfg
-    with patch.object(m,"trial",return_value=dict(result="持续黑屏")) as attempt:
+    with patch.object(m,"trial",return_value=dict(result="Persistent black screen")) as attempt:
         failed = m.search("story",lambda: None)
         assert "best" not in failed and 1 < attempt.call_count <= 12
     assert not m.current("story")["cwd"]
     result = m.search("story",lambda:None)
-    assert result.get("best") and result["attempts"][-1]["result"]=="画面变化",result
+    assert result.get("best") and result["attempts"][-1]["result"]=="Display changed",result
     assert sorted(p.name for p in prefix.iterdir())==["original"]
     assert save.read_bytes()==b"must survive" and m.config("story")==cfg
     with patch("builtins.input",return_value="yes"):

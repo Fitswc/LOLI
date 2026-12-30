@@ -28,10 +28,12 @@ fn pairs(value: &str) -> io::Result<BTreeMap<String, String>> {
     let mut names = BTreeSet::new();
     for entry in entries(value) {
         let Some((name, target)) = entry.split_once('=') else {
-            return Err(io::Error::other("应使用 名称=值，多项用英文分号分隔"));
+            return Err(io::Error::other(
+                "Use name=value pairs separated by semicolons",
+            ));
         };
         if name.is_empty() || name.trim() != name || !names.insert(name.to_lowercase()) {
-            return Err(io::Error::other("名称无效或重复"));
+            return Err(io::Error::other("Invalid or duplicate name"));
         }
         result.insert(name.to_owned(), target.to_owned());
     }
@@ -63,7 +65,9 @@ impl Compat {
                 .iter()
                 .any(|s| s.chars().any(char::is_control))
         {
-            return Err(io::Error::other("代码页或兼容设置无效"));
+            return Err(io::Error::other(
+                "Invalid code page or compatibility settings",
+            ));
         }
         for (name, target) in pairs(&self.fonts)? {
             // reg.exe writes in the active code page. Compare Latin family names losslessly.
@@ -76,7 +80,9 @@ impl Compat {
                 || target.contains('=')
                 || target.len() > 31
             {
-                return Err(io::Error::other("字体名限 31 字符，目标请用英文族名"));
+                return Err(io::Error::other(
+                    "Font names must be at most 31 characters. Use an English target family name",
+                ));
             }
         }
         for (name, order) in pairs(&self.dlls)? {
@@ -85,16 +91,21 @@ impl Compat {
                 .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
                 || !matches!(order.as_str(), "n" | "b" | "n,b" | "b,n" | "")
             {
-                return Err(io::Error::other("DLL 顺序应为 n、b、n,b、b,n 或留空禁用"));
+                return Err(io::Error::other(
+                    "DLL order must be n, b, n,b or b,n. Leave blank to disable",
+                ));
             }
         }
         for item in entries(&self.requires) {
             let Some((base @ ("game" | "prefix" | "server"), file)) = item.split_once(':') else {
-                return Err(io::Error::other("依赖请使用 game:、prefix: 或 server:"));
+                return Err(io::Error::other(
+                    "Use game:, prefix: or server: for dependencies",
+                ));
             };
             let file = if base == "server" {
-                file.strip_prefix('/')
-                    .ok_or_else(|| io::Error::other("服务器依赖必须使用绝对路径"))?
+                file.strip_prefix('/').ok_or_else(|| {
+                    io::Error::other("Server dependencies require an absolute path")
+                })?
             } else {
                 file
             };
@@ -104,7 +115,9 @@ impl Compat {
                     .components()
                     .all(|c| matches!(c, Component::Normal(_)))
             {
-                return Err(io::Error::other("依赖必须是相对文件路径，目录用 / 分隔"));
+                return Err(io::Error::other(
+                    "Use relative file paths with / as the separator",
+                ));
             }
         }
         Ok(())
@@ -120,7 +133,7 @@ impl Compat {
                     .any(|s| s == name || s == locale)
             {
                 return Err(io::Error::other(format!(
-                    "服务端缺少区域 {locale}，请检查 locale -a"
+                    "Server locale {locale} missing. Check locale -a"
                 )));
             }
         }
@@ -133,7 +146,7 @@ impl Compat {
             };
             if !path.is_file() {
                 return Err(io::Error::other(format!(
-                    "缺少运行库依赖 {item}，请先在服务器准备文件"
+                    "Missing dependency {item}. Install it on the server first"
                 )));
             }
         }
@@ -212,20 +225,22 @@ fn sync_fonts(wine: &Command, prefix: &Path, wanted: BTreeMap<String, String>) -
             }
             if owned.get(&name).is_some_and(|v| matches(v)) {
                 if !reg("delete", &name, &["/f"])?.status.success() {
-                    return Err(io::Error::other(format!("无法清除字体映射 {name}")));
+                    return Err(io::Error::other(format!(
+                        "Cannot remove font mapping {name}"
+                    )));
                 }
             } else if wanted.contains_key(&name) {
                 return Err(io::Error::other(format!(
-                    "字体映射 {name} 由外部管理，已保留原值"
+                    "Kept externally managed font mapping {name}"
                 )));
             }
         } else if result.status.code() != Some(1) {
-            return Err(io::Error::other(format!("无法查询字体映射 {name}")));
+            return Err(io::Error::other(format!("Cannot read font mapping {name}")));
         }
         owned.remove(&name);
         if let Some(target) = wanted.get(&name) {
             if !reg("add", &name, &["/d", target])?.status.success() {
-                return Err(io::Error::other(format!("无法设置字体映射 {name}")));
+                return Err(io::Error::other(format!("Cannot set font mapping {name}")));
             }
             owned.insert(name, target.clone());
         }

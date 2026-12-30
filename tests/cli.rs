@@ -155,12 +155,12 @@ fn play_checks_only_the_selected_games_dependencies_and_rejects_invalid_settings
     let other = launch("second");
     assert!(!String::from_utf8_lossy(&other.stderr).contains("extra.dll"));
     for (bad, reason) in [
-        ("requires='server:lib/a.so'", "绝对"),
-        ("requires='game:../secret'", "相对"),
-        ("requires='prefix:/etc/passwd'", "相对"),
-        ("codepage=999", "代码页"),
+        ("requires='server:lib/a.so'", "absolute"),
+        ("requires='game:../secret'", "relative"),
+        ("requires='prefix:/etc/passwd'", "relative"),
+        ("codepage=999", "code page"),
         ("dlls='d3d9=n,invalid'", "DLL"),
-        ("fonts='SimSun=A;simsun=B'", "重复"),
+        ("fonts='SimSun=A;simsun=B'", "duplicate"),
     ] {
         set(bad);
         let result = launch("first");
