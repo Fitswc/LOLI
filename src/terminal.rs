@@ -1,3 +1,4 @@
+use crate::ui::{fmt_ui, tr};
 use std::{
     io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
@@ -26,6 +27,72 @@ pub fn columns() -> usize {
         .unwrap_or(80)
 }
 
+// SSH exposes cursor positions, not the client's fonts. Two Han characters
+// should advance four cells. The library's Z key overrides this estimate.
+pub fn detect_chinese() -> io::Result<bool> {
+    use std::env;
+    match env::var("LOLI_UI_LANG").as_deref() {
+        Ok("en") => return Ok(false),
+        Ok("zh") => return Ok(true),
+        _ => {}
+    }
+    let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .filter_map(|key| env::var(key).ok())
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+    if !env::var("TERM").is_ok_and(|t| !t.is_empty() && t != "dumb")
+        || !locale
+            .to_ascii_lowercase()
+            .replace('-', "")
+            .contains("utf8")
+    {
+        return Ok(false);
+    }
+    let Ok(saved) = stty(&["-g"]) else {
+        return Ok(false);
+    };
+    let result =
+        stty(&["-echo", "-icanon", "-isig", "min", "0", "time", "4"]).and_then(|_| query_width());
+    stty(&[&saved])?;
+    Ok(result.unwrap_or(false))
+}
+
+fn query_width() -> io::Result<bool> {
+    use std::io::BufRead;
+    let mut input = io::stdin().lock();
+    // Hide the sample and erase it even on terminals that ignore conceal.
+    let mut stdout = io::stdout().lock();
+    stdout.write_all("\r\x1b[8m中文\x1b[0m\x1b[6n\r\x1b[2K".as_bytes())?;
+    stdout.flush()?;
+    let deadline = Instant::now() + Duration::from_millis(400);
+    let mut reply = Vec::new();
+    while reply.len() < 24 && Instant::now() < deadline {
+        let Some(&byte) = input.fill_buf()?.first() else {
+            return Ok(false);
+        };
+        // Leave any typed menu input in stdin for the first prompt.
+        let valid = match reply.len() {
+            0 => byte == 27,
+            1 => byte == b'[',
+            _ => byte.is_ascii_digit() || matches!(byte, b';' | b'R'),
+        };
+        if !valid {
+            return Ok(false);
+        }
+        input.consume(1);
+        if byte == b'R' {
+            return Ok(std::str::from_utf8(&reply[2..])
+                .ok()
+                .and_then(|s| s.strip_suffix(";5"))
+                .and_then(|row| row.parse::<u16>().ok())
+                .is_some_and(|n| n > 0));
+        }
+        reply.push(byte);
+    }
+    Ok(false)
+}
+
 pub struct Viewer {
     farsee: PathBuf,
     graphics: Graphics,
@@ -39,14 +106,16 @@ enum Graphics {
 
 pub fn probe() -> io::Result<Viewer> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Use an interactive terminal. For SSH, use ssh -t",
-        ));
+            "请使用交互终端，SSH 连接请加 -t",
+        )));
     }
     let farsee = crate::doctor::find("farsee").ok_or_else(|| {
-        io::Error::other(
+        io::Error::other(tr(
             "farsee missing from PATH. Run bash scripts/build-farsee.sh and add target to PATH",
-        )
+            "PATH 中找不到 farsee，请先运行 bash scripts/build-farsee.sh 并将 target 加入 PATH",
+        ))
     })?;
     let saved = stty(&["-g"])?;
     stty(&["-echo", "-icanon", "-isig", "min", "0", "time", "2"])?;
@@ -69,14 +138,17 @@ fn query_graphics() -> io::Result<Graphics> {
         used += stdin.read(&mut reply[used..])?;
         let bytes = &reply[..used];
         if bytes.contains(&3) {
-            return Err(io::Error::other("Terminal detection cancelled"));
+            return Err(io::Error::other(tr(
+                "Terminal detection cancelled",
+                "已取消终端检测",
+            )));
         }
         if bytes.ends_with(b"c") && bytes.windows(3).any(|w| w == b"\x1b[?") {
             break;
         }
     }
     parse_graphics(&String::from_utf8_lossy(&reply[..used])).ok_or_else(|| {
-        io::Error::other("Kitty Graphics or Sixel not detected. Connect directly via SSH with a supported terminal")
+        io::Error::other(tr("Kitty Graphics or Sixel not detected. Connect directly via SSH with a supported terminal", "未检测到 Kitty Graphics 或 Sixel，请用支持图形的终端通过 SSH 直连"))
     })
 }
 
@@ -136,7 +208,12 @@ pub fn view(viewer: &Viewer, path: &Path) -> io::Result<ExitStatus> {
         ])
         .arg(format!("unix://{}", path.display()))
         .status()
-        .map_err(|err| io::Error::other(format!("Cannot start farsee: {err}")))
+        .map_err(|err| {
+            io::Error::other(fmt_ui!(
+                "Cannot start farsee: {err}",
+                "无法启动 farsee，{err}"
+            ))
+        })
 }
 
 #[test]

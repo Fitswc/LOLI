@@ -1,4 +1,5 @@
 use crate::headless::{running, socket_ready, spawn, wait_for};
+use crate::ui::{fmt_ui, tr};
 use std::{
     fs,
     io::{self, IsTerminal},
@@ -22,8 +23,9 @@ pub const TOOLS: [&str; 5] = [
 pub fn check() -> io::Result<()> {
     for tool in TOOLS {
         if crate::doctor::find(tool).is_none() {
-            return Err(io::Error::other(format!(
-                "Audio requires {tool}. Run loli doctor --audio"
+            return Err(io::Error::other(fmt_ui!(
+                "Audio requires {tool}. Run loli doctor --audio",
+                "有声模式缺少 {tool}，请运行 loli doctor --audio"
             )));
         }
     }
@@ -73,7 +75,10 @@ pub fn start(dir: &Path, game: &mut Command) -> io::Result<()> {
         .status()?;
     running(&mut policy, "WirePlumber")?;
     if !status.success() {
-        return Err(io::Error::other("Cannot create game audio output"));
+        return Err(io::Error::other(tr(
+            "Cannot create game audio output",
+            "无法创建游戏音频输出",
+        )));
     }
     game.env("PULSE_SERVER", server(dir))
         .env("PULSE_SINK", "loli")
@@ -84,9 +89,10 @@ pub fn start(dir: &Path, game: &mut Command) -> io::Result<()> {
 
 fn check_source(dir: &Path) -> io::Result<()> {
     if !dir.join("exit").try_exists()? || !dir.join("pulse/native").try_exists()? {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "No audio stream. Enable audio in game setting 3 before launch or use -audio_on",
-        ));
+            "没有可连接的音频，请在游戏设置 3 开启声音后启动，或使用 -audio_on",
+        )));
     }
     Ok(())
 }
@@ -103,7 +109,10 @@ pub fn connect_player() -> io::Result<()> {
                 e.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) {
-                io::Error::other("No player waiting. Open a separate SSH audio channel first.")
+                io::Error::other(tr(
+                    "No player waiting. Open a separate SSH audio channel first.",
+                    "没有等待中的播放器。请先连接独立 SSH 播放通道。",
+                ))
             } else {
                 e
             }
@@ -113,12 +122,17 @@ pub fn connect_player() -> io::Result<()> {
 
 pub fn stream(dir: PathBuf, from_menu: bool) -> io::Result<ExitStatus> {
     if io::stdout().is_terminal() {
-        return Err(io::Error::other("Use ssh -T to stream audio to a player"));
+        return Err(io::Error::other(tr(
+            "Use ssh -T to stream audio to a player",
+            "请使用 ssh -T 将音频传给播放器",
+        )));
     }
     check_source(&dir)?;
     let lock = fs::File::open(dir.join("pulse"))?;
     lock.try_lock().map_err(|e| match e {
-        fs::TryLockError::WouldBlock => io::Error::other("Audio already connected"),
+        fs::TryLockError::WouldBlock => {
+            io::Error::other(tr("Audio already connected", "已有音频连接"))
+        }
         fs::TryLockError::Error(e) => e,
     })?;
     if from_menu {
@@ -131,12 +145,21 @@ pub fn stream(dir: PathBuf, from_menu: bool) -> io::Result<ExitStatus> {
         }
         let player = UnixDatagram::bind(&path)?;
         player.set_read_timeout(Some(Duration::from_secs(1)))?;
-        eprintln!("Select M in the library within 60 seconds to connect the player.");
+        eprintln!(
+            "{}",
+            tr(
+                "Select M in the library within 60 seconds to connect the player.",
+                "请在 60 秒内从游戏库选择 M 连接播放器。"
+            )
+        );
         let mut request = [0; 5];
-        let mut received = Err(io::Error::other("Timed out waiting for the menu"));
+        let mut received = Err(io::Error::other(tr(
+            "Timed out waiting for the menu",
+            "等待菜单连接超时",
+        )));
         for _ in 0..60 {
             if !pulse.join("native").exists() {
-                received = Err(io::Error::other("Game audio ended"));
+                received = Err(io::Error::other(tr("Game audio ended", "游戏音频已结束")));
                 break;
             }
             match player.recv(&mut request) {
@@ -156,7 +179,10 @@ pub fn stream(dir: PathBuf, from_menu: bool) -> io::Result<ExitStatus> {
         }
         let _ = fs::remove_file(path);
         if received? != 4 || &request[..4] != b"play" {
-            return Err(io::Error::other("Invalid playback request"));
+            return Err(io::Error::other(tr(
+                "Invalid playback request",
+                "无效的播放请求",
+            )));
         }
         check_source(&dir)?;
     }

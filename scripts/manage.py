@@ -21,6 +21,13 @@ import unicodedata
 from urllib.parse import urlsplit
 
 
+ZH = os.environ.get("LOLI_UI_LANG") == "zh"
+
+
+def tr(en, zh):
+    return zh if ZH else en
+
+
 WINEHQ = "https://dl.winehq.org/wine-builds"
 WINE_KEY = "D43F640145369C51D786DDEA76F1A20FF987672F"
 REPOS = {"ge": "GloriousEggroll/proton-ge-custom", "umu": "Open-Wine-Components/umu-launcher",
@@ -52,7 +59,7 @@ def fetch(url, path, resume=False):
 
 
 def download(url, sha, size=None):
-    require(re.fullmatch("[0-9a-f]{64}", sha) and (size is None or size > 0), "Missing publisher SHA-256 or size")
+    require(re.fullmatch("[0-9a-f]{64}", sha) and (size is None or size > 0), tr("Missing publisher SHA-256 or size", "缺少发布方 SHA-256 或大小"))
     final = cache / sha
     part = cache / (sha + ".part")
     if final.is_file() and digest(final) == sha:
@@ -60,7 +67,7 @@ def download(url, sha, size=None):
     if size and part.exists() and part.stat().st_size > size:
         part.unlink()
     if not part.exists() or (part.stat().st_size != size if size else digest(part) != sha):
-        print("Downloading", url.rsplit('/',1)[-1], f"{size/1048576:.1f} MiB" if size else "", flush=True)
+        print(tr("Downloading", "下载"), url.rsplit('/',1)[-1], f"{size/1048576:.1f} MiB" if size else "", flush=True)
         for attempt in range(3):
             try:
                 fetch(url, part, True)
@@ -72,13 +79,13 @@ def download(url, sha, size=None):
                     part.unlink(missing_ok=True)
     if (size and part.stat().st_size != size) or digest(part) != sha:
         part.unlink()
-        raise ValueError("Download verification failed. Installation blocked")
+        raise ValueError(tr("Download verification failed. Installation blocked", "下载校验失败，已拒绝安装"))
     part.replace(final)
     return final
 
 
 def wine_catalog(tmp, channel):
-    require(re.fullmatch("[a-z]+", distro), "Unknown Ubuntu codename")
+    require(re.fullmatch("[a-z]+", distro), tr("Unknown Ubuntu codename", "无法识别 Ubuntu 代号"))
     base = f"{WINEHQ}/ubuntu"
     dist = f"{base}/dists/{distro}"
     key = tmp/"winehq.key"
@@ -87,15 +94,15 @@ def wine_catalog(tmp, channel):
     signed = tmp/"InRelease"
     fetch(dist+"/InRelease", signed)
     proof = run("gpgv", "--keyring", tmp/"keys.gpg", "--status-fd", "1", signed, quiet=True)
-    require(f"VALIDSIG {WINE_KEY} " in proof, "WineHQ signing key mismatch")
+    require(f"VALIDSIG {WINE_KEY} " in proof, tr("WineHQ signing key mismatch", "WineHQ 签名密钥不匹配"))
     text = signed.read_text()
-    require(f"\nCodename: {distro}\n" in text, "WineHQ release mismatch")
+    require(f"\nCodename: {distro}\n" in text, tr("WineHQ release mismatch", "WineHQ 发行版不匹配"))
     index = "main/binary-amd64/Packages.gz"
     match = re.search(r"^ ([a-f0-9]{64}) +(\d+) "+re.escape(index)+"$", text, re.M)
-    require(match, "WineHQ package index not found")
+    require(match, tr("WineHQ package index not found", "未找到 WineHQ 软件包索引"))
     packages = tmp/"Packages.gz"
     fetch(f"{dist}/{index}", packages)
-    require(digest(packages) == match[1], "Invalid WineHQ index")
+    require(digest(packages) == match[1], tr("Invalid WineHQ index", "WineHQ 索引损坏"))
     with gzip.open(packages, "rt") as f:
         blocks = f.read().split("\n\n")
     result = []
@@ -106,26 +113,26 @@ def wine_catalog(tmp, channel):
         if "wine-"+channel+"-amd64" in item.get("Depends", ""):
             continue  # shortcut: only self-contained WoW64 builds, never unpack a partial split runtime.
         result.append((item["Version"], base+"/"+item["Filename"], item["SHA256"], int(item["Size"])))
-    require(result, "No standalone WoW64 build for this Ubuntu release. Import Wine or use system Wine")
+    require(result, tr("No standalone WoW64 build for this Ubuntu release. Import Wine or use system Wine", "该 Ubuntu 版本无独立 WoW64 构建，请导入已有 Wine 或使用系统版本"))
     return result
 
 
 def name_ok(name):
-    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+~-]{0,127}", name), "Invalid version name")
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+~-]{0,127}", name), tr("Invalid version name", "版本名无效"))
     return name
 
 
 def installed(name):
     folder = store/name_ok(name)
-    require(not folder.is_symlink(), "Runtime folder cannot be a symlink")
+    require(not folder.is_symlink(), tr("Runtime folder cannot be a symlink", "运行时目录不能是符号链接"))
     data = json.loads((folder/".loli.json").read_text())
     entry = folder/data["entry"]
-    require(entry.resolve(strict=True).is_relative_to(folder.resolve()), "Runtime path outside allowed folder")
+    require(entry.resolve(strict=True).is_relative_to(folder.resolve()), tr("Runtime path outside allowed folder", "运行时路径越界"))
     return data["channel"], entry
 
 
 def link(path, target):
-    require(path.is_symlink() or not path.exists(), f"Refusing to overwrite existing file {path}")
+    require(path.is_symlink() or not path.exists(), tr(f"Refusing to overwrite existing file {path}", f"拒绝覆盖已有文件 {path}"))
     path.parent.mkdir(parents=True, exist_ok=True)
     if not target:
         path.unlink(missing_ok=True)
@@ -143,7 +150,7 @@ def unpack(archive, dest):
         # dpkg-deb -x never runs package maintainer scripts.
         run("dpkg-deb", "-x", archive, dest, timeout=600)
         return
-    require(hasattr(tarfile, "data_filter"), "Upgrade Python for safe extraction")
+    require(hasattr(tarfile, "data_filter"), tr("Upgrade Python for safe extraction", "请升级 Python 以安全解包"))
     if magic.startswith(b"\x28\xb5\x2f\xfd") and sys.version_info < (3,14):
         expanded = dest.parent/"expanded.tar"
         run("zstd","-d",archive,"-o",expanded,timeout=600)
@@ -153,15 +160,15 @@ def unpack(archive, dest):
 
 
 def install(channel, version, archive, sha):
-    require(channel in CHANNELS and re.fullmatch("[0-9a-f]{64}",sha), "Invalid source or SHA-256")
+    require(channel in CHANNELS and re.fullmatch("[0-9a-f]{64}",sha), tr("Invalid source or SHA-256", "来源或 SHA-256 无效"))
     name = name_ok(channel+"-"+version)
     target = store/name
     if target.exists():
         require(installed(name)[0] == channel and json.loads((target/".loli.json").read_text())["sha256"] == sha,
-                "Another package uses this name. Choose a different version name")
-        print("Installed", name)
+                tr("Another package uses this name. Choose a different version name", "已有同名的不同安装包，请选择另一版本名"))
+        print(tr("Installed", "已安装"), name)
         return target
-    require(archive.is_file() and digest(archive) == sha, "Package SHA-256 mismatch")
+    require(archive.is_file() and digest(archive) == sha, tr("Package SHA-256 mismatch", "安装包 SHA-256 不匹配"))
     with tempfile.TemporaryDirectory(dir=store) as tmp:
         dest = Path(tmp)/"build"
         dest.mkdir()
@@ -169,12 +176,12 @@ def install(channel, version, archive, sha):
         pattern = {"ge": "*/proton", "umu": "usr/bin/umu-run", "dxvk": "*/x64/dxgi.dll",
                    "vkd3d": "*/x64/d3d12.dll"}.get(channel, "**/bin/wine")
         entries = [p for p in dest.glob(pattern) if p.is_file() and p.resolve().is_relative_to(dest)]
-        require(len(entries) == 1, f"Package must contain exactly one {pattern}")
+        require(len(entries) == 1, tr(f"Package must contain exactly one {pattern}", f"安装包应只含一个 {pattern}"))
         entry = entries[0]
         if channel in ("dxvk","vkd3d"):
             entry = entry.parent.parent
         else:
-            require(os.access(entry, os.X_OK), "Cannot run runtime")
+            require(os.access(entry, os.X_OK), tr("Cannot run runtime", "无法执行运行时"))
             if channel == "umu":
                 lib = dest/"usr/lib/python3/dist-packages"
                 if sp.run(["/usr/bin/python3", "-I", "-c", "import Xlib, six"], stderr=sp.DEVNULL).returncode:
@@ -184,25 +191,25 @@ def install(channel, version, archive, sha):
                 # Keep the Python launcher and its import path together outside /usr.
                 run(entry, "--version", env=dict(os.environ, PYTHONPATH=str(lib), PYTHONSAFEPATH="1"))
             elif channel == "ge":
-                require((entry.parent/"toolmanifest.vdf").is_file(), "Missing GE-Proton manifest")
+                require((entry.parent/"toolmanifest.vdf").is_file(), tr("Missing GE-Proton manifest", "GE-Proton 缺少清单"))
             else:
                 run(entry, "--version", timeout=30)
         (dest/".loli.json").write_text(json.dumps(dict(channel=channel, entry=str(entry.relative_to(dest)), sha256=sha)))
         dest.rename(target)
-    print("Installed", name)
+    print(tr("Installed", "已安装"), name)
     return target
 
 
 def obtain(channel, version=None):
     rows = catalog(channel, latest=version is None)
     row = next((r for r in rows if not version or r[0] == version), None)
-    require(row, "Release not found")
+    require(row, tr("Release not found", "没有该发行版本"))
     version, url, sha, size = row
     return install(channel, version, download(url, sha, size), sha)
 
 
 def game_id(value):
-    require(value and not value.startswith("-") and all(c.isalnum() or c in "_-" for c in value), "Invalid game ID")
+    require(value and not value.startswith("-") and all(c.isalnum() or c in "_-" for c in value), tr("Invalid game ID", "游戏 ID 无效"))
     return value
 
 
@@ -215,7 +222,7 @@ def wine_for(game):
         if path.is_symlink():
             return path.resolve(strict=True)
     wine = shutil.which("wine")
-    require(wine, "Install Wine and set the default version first")
+    require(wine, tr("Install Wine and set the default version first", "请先安装 Wine 并设置默认版本"))
     return Path(wine)
 
 
@@ -231,31 +238,31 @@ def umu_env(proton, prefix):
 def select(game, name):
     path = selection(game)
     if game != "@default":
-        require(not (root/"graphics"/(game+".toml")).exists(), "Reset graphics for this game first")
+        require(not (root/"graphics"/(game+".toml")).exists(), tr("Reset graphics for this game first", "请先重置该游戏的图形后端"))
     if name == "reset":
         link(path, None)
         return
     if name.startswith("/"):
         entry = Path(name)
-        require(entry.is_file() and os.access(entry, os.X_OK), "Select a trusted Wine executable")
-        require(entry.resolve().name != "proton", "Enable UMU from the GE version list")
+        require(entry.is_file() and os.access(entry, os.X_OK), tr("Select a trusted Wine executable", "需要可信的 Wine 可执行文件"))
+        require(entry.resolve().name != "proton", tr("Enable UMU from the GE version list", "请通过 GE 版本列表启用 UMU"))
     else:
         kind, entry = installed(name)
-        require(kind not in ("dxvk", "vkd3d"), "Select it in game graphics settings")
+        require(kind not in ("dxvk", "vkd3d"), tr("Select it in game graphics settings", "请在游戏图形设置中选择"))
         if kind == "umu":
-            require(game == "@default", "UMU is shared. Select global scope")
+            require(game == "@default", tr("UMU is shared. Select global scope", "UMU 启动器为共享组件，请选择全局"))
             return link(root/"umu-run", entry)
         if kind == "ge":
-            require(game != "@default", "Select GE-Proton for a game to use a separate Proton prefix")
+            require(game != "@default", tr("Select GE-Proton for a game to use a separate Proton prefix", "请为具体游戏选择 GE-Proton，独立使用 Proton Prefix"))
             if not (root/"umu-run").is_file():
                 select("@default",obtain("umu").name)
             # Prime the selected Proton prefix without passing a game executable.
             prefix = root/"proton"/game
-            require(not prefix.is_symlink(), "Refusing to write to an external prefix")
+            require(not prefix.is_symlink(), tr("Refusing to write to an external prefix", "拒绝写入外部 Prefix"))
             (prefix/"home").mkdir(parents=True,exist_ok=True)
             umu, env = umu_env(entry, prefix)
             run("xvfb-run", "-a", umu, "createprefix", env=env, timeout=1800)
-            require((prefix/"system.reg").is_file(), "Proton prefix initialization failed")
+            require((prefix/"system.reg").is_file(), tr("Proton prefix initialization failed", "Proton Prefix 初始化失败"))
     link(path, entry)
 
 
@@ -265,19 +272,19 @@ def remove(name):
     references = [root/"wine-default", root/"umu-run", *(root/"wine").glob("*")]
     if kind == "umu" and (root/"umu-run").is_symlink() and (root/"umu-run").resolve().is_relative_to(folder):
         require(not any(p.is_symlink() and p.resolve().name == "proton" for p in references),
-                "Games still depend on UMU")
+                tr("Games still depend on UMU", "仍有游戏依赖 UMU"))
         link(root/"umu-run", None)
     for ref in references:
-        require(not ref.is_symlink() or not ref.resolve().is_relative_to(folder), f"Still referenced by {ref}")
+        require(not ref.is_symlink() or not ref.resolve().is_relative_to(folder), tr(f"Still referenced by {ref}", f"仍被 {ref} 引用"))
     for state in (root/"graphics").glob("*.toml"):
-        require(name not in tomllib.loads(state.read_text())["packages"], f"Still in use by {state.stem}")
-    require(folder.parent == store and not folder.is_symlink(), "Refusing to delete an external folder")
+        require(name not in tomllib.loads(state.read_text())["packages"], tr(f"Still in use by {state.stem}", f"仍被 {state.stem} 使用"))
+    require(folder.parent == store and not folder.is_symlink(), tr("Refusing to delete an external folder", "拒绝删除外部目录"))
     shutil.rmtree(folder)
-    print("Uninstalled", name)
+    print(tr("Uninstalled", "已卸载"), name)
 
 
 def catalog(channel, latest=False):
-    require(channel in CHANNELS and platform.machine() == "x86_64", "Only Linux x86_64 is supported")
+    require(channel in CHANNELS and platform.machine() == "x86_64", tr("Only Linux x86_64 is supported", "仅支持 Linux x86_64"))
     with tempfile.TemporaryDirectory(dir=cache) as temp:
         tmp = Path(temp)
         if channel not in REPOS:
@@ -300,10 +307,10 @@ def catalog(channel, latest=False):
                        "vkd3d": name.startswith("vkd3d-proton-") and name.endswith((".tar.zst", ".tar.gz"))}
             if matches[channel]:
                 link = asset["browser_download_url"]
-                require(urlsplit(link).hostname == "github.com", "Invalid release source")
+                require(urlsplit(link).hostname == "github.com", tr("Invalid release source", "发布源无效"))
                 result.append((release["tag_name"], link, sha[7:], asset["size"]))
                 break
-    require(result, "No verifiable build for this system")
+    require(result, tr("No verifiable build for this system", "没有匹配本机的可校验构建"))
     return result
 
 
@@ -321,7 +328,7 @@ def game_context(game):
     wine = wine_for(game)
     ge = wine.name == "proton"
     prefix = root/("proton" if ge else "prefixes")/game
-    require(not prefix.is_symlink(), "Refusing to write to an external prefix")
+    require(not prefix.is_symlink(), tr("Refusing to write to an external prefix", "拒绝写入外部 Prefix"))
     home = prefix/"home"
     env = dict(os.environ, HOME=str(home), WINEPREFIX=str(prefix), WINE=str(wine),
                XDG_DATA_HOME=str(home/".local/share"), XDG_CACHE_HOME=str(cache),
@@ -345,19 +352,19 @@ def init_prefix(prefix, wine, env):
             run("xvfb-run", "-a", wine, *args, env=env, timeout=1800)
         else:
             run("xvfb-run", "-a", "sh", "-c", '"$@" && wineserver -w', "init", wine, *args, env=env, timeout=480)
-        require((prefix/"system.reg").is_file(), "Prefix initialization failed")
+        require((prefix/"system.reg").is_file(), tr("Prefix initialization failed", "Prefix 初始化失败"))
 
 
 def vulkan(quiet=False):
     if not shutil.which("vulkaninfo"):
         if not quiet:
-            print("vulkaninfo missing. Auto mode uses WineD3D")
+            print(tr("vulkaninfo missing. Auto mode uses WineD3D", "缺少 vulkaninfo，自动模式使用 WineD3D"))
         return False, False
     probe = sp.run(["vulkaninfo","--summary"], stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=20)
     text = probe.stdout.decode(errors="replace")
     devices = [line.strip() for line in text.splitlines() if "deviceName" in line or "deviceType" in line]
     if not quiet:
-        print(*devices or ["No Vulkan device detected"], sep="\n")
+        print(*devices or [tr("No Vulkan device detected", "未检测到 Vulkan 设备")], sep="\n")
     ok = probe.returncode == 0 and bool(devices)
     return ok, ok and bool(re.search("PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU", text))
 
@@ -367,12 +374,12 @@ def restore(prefix, state):
         return
     files = tomllib.loads(state.read_text())["files"]
     for rel, sha in files.items():
-        require(re.fullmatch(r"(system32|syswow64)/d[a-z0-9]+\.dll", rel), "Invalid graphics record")
+        require(re.fullmatch(r"(system32|syswow64)/d[a-z0-9]+\.dll", rel), tr("Invalid graphics record", "图形记录无效"))
         dst = prefix/"drive_c/windows"/rel
-        require(dst.parent.resolve().is_relative_to(prefix.resolve()), "System path outside allowed folder")
+        require(dst.parent.resolve().is_relative_to(prefix.resolve()), tr("System path outside allowed folder", "系统目录越界"))
         backup = dst.with_suffix(".dll.loli-orig")
         if dst.exists() and digest(dst) != sha:
-            require(not backup.exists(), f"{dst} changed externally. Check the original at {backup}")
+            require(not backup.exists(), tr(f"{dst} changed externally. Check the original at {backup}", f"{dst} 被外部更改，请检查原件 {backup}"))
             continue
         if backup.exists() or backup.is_symlink():
             backup.replace(dst)
@@ -382,7 +389,7 @@ def restore(prefix, state):
 
 
 def graphics(game, mode, trial_root=None):
-    require(mode in ("auto","wined3d","dxvk","vkd3d","reset"), "Invalid graphics backend")
+    require(mode in ("auto","wined3d","dxvk","vkd3d","reset"), tr("Invalid graphics backend", "无效的图形后端"))
     home = trial_root or root
     state = home/"graphics"/(game_id(game)+".toml")
     if mode == "reset":
@@ -398,7 +405,7 @@ def graphics(game, mode, trial_root=None):
         available, gpu = vulkan(quiet=bool(trial_root))
         if mode == "auto":
             mode = ("vkd3d" if "d3d12.dll" in imports(game) else "dxvk") if gpu else "wined3d"
-        require(available or mode == "wined3d", "Vulkan unavailable. Use WineD3D")
+        require(available or mode == "wined3d", tr("Vulkan unavailable. Use WineD3D", "没有可用的 Vulkan，请改用 WineD3D"))
     packages = []
     files = {}
     if not ge and mode in ("dxvk","vkd3d"):
@@ -416,7 +423,7 @@ def graphics(game, mode, trial_root=None):
                 if arch == "x32" and (base/"x86").is_dir():
                     arch = "x86"
                 dlls = sorted((base/arch).glob("d*.dll"))
-                require(dlls and all(re.fullmatch("d[a-z0-9]+[.]dll", p.name) for p in dlls), f"Missing {arch} DLL")
+                require(dlls and all(re.fullmatch("d[a-z0-9]+[.]dll", p.name) for p in dlls), tr(f"Missing {arch} DLL", f"缺少 {arch} DLL"))
                 for src in dlls:
                     files[dest+"/"+src.name] = src
     restore(home/"prefixes"/game, state)
@@ -425,9 +432,9 @@ def graphics(game, mode, trial_root=None):
     try:
         for rel, src in files.items():
             dst = windows/rel
-            require(dst.parent.resolve().is_relative_to(prefix.resolve()), "System path outside allowed folder")
+            require(dst.parent.resolve().is_relative_to(prefix.resolve()), tr("System path outside allowed folder", "系统目录越界"))
             backup = dst.with_suffix(".dll.loli-orig")
-            require(not backup.exists() and not backup.is_symlink(), f"Backup already exists: {backup}")
+            require(not backup.exists() and not backup.is_symlink(), tr(f"Backup already exists: {backup}", f"已有备份 {backup}"))
             with tempfile.TemporaryDirectory(dir=dst.parent) as tmp:
                 new = Path(tmp)/"new"
                 shutil.copyfile(src, new)
@@ -445,7 +452,7 @@ def graphics(game, mode, trial_root=None):
         restore(prefix, state)
         raise
     if not trial_root:
-        print("Graphics", mode, "Proton builtin" if ge else " ".join(packages))
+        print(tr("Graphics", "图形后端"), mode, tr("Proton builtin", "Proton 内置") if ge else " ".join(packages))
 
 
 VC = {"80": "2005", "90": "2008", "100": "2010", "110": "2012", "120": "2013", "140": "2022"}
@@ -460,6 +467,7 @@ PACKAGES = {
     "Video codecs": "ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav",
     "Vulkan and UMU": "vulkan-tools libvulkan1 libgl1-mesa-dri libglx-mesa0 python3-xlib bubblewrap",
 }
+PACKAGE_LABELS = {"Trial tools":"试配工具","Base tools":"基础工具","Fonts and locale":"字体与区域","Video codecs":"视频解码","Vulkan and UMU":"Vulkan 与 UMU"} if ZH else {}
 
 
 def recipe(dll):
@@ -488,7 +496,7 @@ def imports(game, exe=None):
         file = pending.pop()
         if file in seen:
             continue
-        require(len(seen) < 64, "Too many local DLL dependencies. Check manually")
+        require(len(seen) < 64, tr("Too many local DLL dependencies. Check manually", "本地 DLL 依赖过多，请手动检查"))
         seen.add(file)
         pe = run("objdump", "-p", file, quiet=True, timeout=10, env=dict(os.environ, LC_ALL="C"))
         for dll in re.findall(r"DLL Name:\s*([a-zA-Z0-9_.-]+\.dll)", pe, re.I):
@@ -515,7 +523,7 @@ def scan(game, exe=None):
         system.add("Fonts and locale")
     for pair in compat.get("fonts","").split(";"):
         if pair and pair.partition("=")[2] not in fonts:
-            missing.add("Font "+pair.partition("=")[2])
+            missing.add(tr("Font ", "字体 ")+pair.partition("=")[2])
     for tool in ("objdump","xvfb-run","xauth","winetricks","cabextract","unzip"):
         if not shutil.which(tool):
             system.add("Base tools")
@@ -556,18 +564,18 @@ def scan(game, exe=None):
                 verbs.add(verb)
             elif name in failed or (prefix/"system.reg").exists():
                 missing.add(name)
-    section("Dependency scan")
-    print("Libraries  ", " ".join(sorted(verbs)) or "None")
-    print("Server tools", " ".join(sorted(system)) or "None")
+    section(tr("Dependency scan", "依赖检查结果"))
+    print(tr("Libraries  ", "运行库    "), " ".join(sorted(verbs)) or tr("None", "无"))
+    print(tr("Server tools", "服务器组件"), " ".join((PACKAGE_LABELS.get(k,k) for k in sorted(system))) or tr("None", "无"))
     if missing:
-        print(style("Review     ","33"), ", ".join(sorted(missing)))
+        print(style(tr("Review     ", "待复查    "),"33"), ", ".join(sorted(missing)))
     return verbs, system, locale
 
 
 def packages(groups, locale=None):
     names = sorted({pkg for group in groups for pkg in PACKAGES[group].split()})
-    print("System install", *names, "Locale", locale or "Unchanged")
-    if input("Install these packages with sudo? Type yes to continue ").strip() != "yes":
+    print(tr("System install", "系统安装"), *names, tr("Locale", "区域"), locale or tr("Unchanged", "不变"))
+    if input(tr("Install these packages with sudo? Type yes to continue ", "确认用 sudo 安装以上组件？输入 yes 继续 ")).strip() != "yes":
         return False
     run("sudo","apt-get","install","-y","--no-remove","--no-install-recommends",*names,timeout=1800)
     if locale:
@@ -578,7 +586,7 @@ def packages(groups, locale=None):
 def addon(wine, env, verb):
     version = run(wine, "--version", env=env, quiet=True)
     major = re.match(r"wine-(10|11)\.", version)
-    require(major, "Only Wine 10 and 11 have pinned Mono/Gecko installers")
+    require(major, tr("Only Wine 10 and 11 have pinned Mono/Gecko installers", "仅 Wine 10 和 11 有固定校验的 Mono/Gecko 安装包"))
     if verb == "gecko":
         ver = "2.47.4"
         hashes = {"x86":"26cecc47706b091908f7f814bddb074c61beb8063318e9efc5a7f789857793d6",
@@ -603,10 +611,10 @@ def provision(game, verbs):
     init_prefix(prefix, wine, env)
     env.pop("WINEDLLOVERRIDES")
     for verb in sorted(verbs):
-        require(verb in RECIPES, "Unsupported component")
-        print("Installing", verb, flush=True)
+        require(verb in RECIPES, tr("Unsupported component", "不支持该安装项"))
+        print(tr("Installing", "正在安装"), verb, flush=True)
         if "PROTONPATH" in env:
-            require(verb not in ("mono","gecko"), "Use the components bundled with Proton")
+            require(verb not in ("mono","gecko"), tr("Use the components bundled with Proton", "请使用 Proton 配套组件"))
             run("xvfb-run","-a",wine,"winetricks",verb,env=env,timeout=1800)
         elif verb in ("mono","gecko"):
             addon(wine, env, verb)
@@ -617,18 +625,18 @@ def provision(game, verbs):
 def repair(game, exe=None):
     automatic = exe is not None
     if not selection(game).is_symlink() and not (root/"wine-default").is_symlink() and not shutil.which("wine"):
-        if not automatic and input("Wine not found. Type yes to install WineHQ stable ") != "yes":
+        if not automatic and input(tr("Wine not found. Type yes to install WineHQ stable ", "未找到 Wine。输入 yes 自动安装 WineHQ stable ")) != "yes":
             return
         select(game,obtain("stable").name)
     verbs, system, locale = scan(game, exe)
     if system and not automatic and packages(system, locale):
         verbs, system, _ = scan(game, exe)
-    require("Base tools" not in system, "Install base tools in menu V first")
-    if not automatic and input("Allow downloads for a trusted prefix and accept these licenses? Type yes to continue ") != "yes":
+    require("Base tools" not in system, tr("Install base tools in menu V first", "请先在 V 菜单安装基础工具"))
+    if not automatic and input(tr("Allow downloads for a trusted prefix and accept these licenses? Type yes to continue ", "允许联网准备可信 Prefix 并接受以上组件许可？输入 yes 继续 ")) != "yes":
         return
     provision(game, verbs)
     remaining, _, _ = scan(game, exe)
-    require(not remaining, "Components still missing after repair. Check the installation log")
+    require(not remaining, tr("Components still missing after repair. Check the installation log", "修复后仍缺少组件，请检查安装日志"))
 
 
 def configure(path):
@@ -637,7 +645,7 @@ def configure(path):
     root = Path(path).resolve()
     store, cache = root/"runtimes", root/"cache"
     for folder in (store, cache):
-        require(not folder.is_symlink(), "External runtime or cache folders are not allowed")
+        require(not folder.is_symlink(), tr("External runtime or cache folders are not allowed", "拒绝使用外部运行时或缓存目录"))
         folder.mkdir(parents=True, exist_ok=True)
     info = platform.freedesktop_os_release()
     distro = info.get("UBUNTU_CODENAME", info.get("VERSION_CODENAME",""))
@@ -672,7 +680,7 @@ def style(text, color="1;36"):
 
 def screen(title, game):
     clear = "\033[2J\033[H" if interactive() else "\n"
-    print(clear + style("LOLI") + "  /  " + title + "  /  " + style("Global" if game == "@default" else game,"1"))
+    print(clear + style("LOLI") + "  /  " + title + "  /  " + style(tr("Global", "全局") if game == "@default" else game,"1"))
 
 
 def width():
@@ -705,16 +713,16 @@ def grid(items, title=None):
         print("".join(row).rstrip())
 
 
-GRAPHICS = {"auto":"Auto","wined3d":"WineD3D","dxvk":"DXVK","vkd3d":"VKD3D","reset":"Default"}
-MEDIA = {"builtin":"Builtin codecs","software":"Software","native":"Prefer native"}
+GRAPHICS = {"auto":tr("Auto", "自动"),"wined3d":"WineD3D","dxvk":"DXVK","vkd3d":"VKD3D","reset":tr("Default", "默认")}
+MEDIA = {"builtin":tr("Builtin codecs", "内置解码"),"software":tr("Software", "软件解码"),"native":tr("Prefer native", "原生优先")}
 
 
 class SelectionCancelled(Exception):
     pass
 
 
-def choose(items, labels=None, title="Select item"):
-    require(items,"No items available")
+def choose(items, labels=None, title=tr("Select item", "选择项目")):
+    require(items,tr("No items available", "没有可选项目"))
     size = max(1,min(12,shutil.get_terminal_size().lines-7))
     pages = (len(items)+size-1)//size
     page = 0
@@ -729,8 +737,8 @@ def choose(items, labels=None, title="Select item"):
             for k,v in rows:
                 print(style(f"[{k}]"),v)
         if pages > 1:
-            grid([("N","Next page"),("P","Previous page")],"Pages")
-        item = input("\nEnter number, Enter to cancel > ").strip().lower()
+            grid([("N",tr("Next page", "下一页")),("P",tr("Previous page", "上一页"))],tr("Pages", "翻页"))
+        item = input(tr("\nEnter number, Enter to cancel > ", "\n输入编号，回车取消 > ")).strip().lower()
         if not item:
             raise SelectionCancelled
         if item in ("n","p") and pages > 1:
@@ -738,7 +746,7 @@ def choose(items, labels=None, title="Select item"):
             if interactive():
                 print("\033[2J\033[H"+style("LOLI")+"  /  "+title)
             continue
-        require(item.isdecimal() and 1 <= int(item) <= len(items), "Invalid number")
+        require(item.isdecimal() and 1 <= int(item) <= len(items), tr("Invalid number", "编号无效"))
         return items[int(item)-1]
 
 
@@ -771,11 +779,11 @@ def game_files(folder):
     for parent, dirs, files in os.walk(folder, onerror=raise_io):
         for name in dirs+files:
             count += 1
-            require(count <= 100000, "Over 100,000 entries. Select a separate game folder")
+            require(count <= 100000, tr("Over 100,000 entries. Select a separate game folder", "游戏目录超过十万项，请选择独立游戏目录"))
             p = Path(parent)/name
-            require(not p.is_symlink(), "Trials and transcoding do not follow symlinks in game folders")
+            require(not p.is_symlink(), tr("Trials and transcoding do not follow symlinks in game folders", "自动试配和转码不跟随游戏目录内的符号链接"))
             if not p.is_dir():
-                require(p.is_file(), "Special file found. Copy stopped")
+                require(p.is_file(), tr("Special file found. Copy stopped", "发现特殊文件，已停止复制"))
                 yield p
 
 
@@ -785,7 +793,7 @@ def raise_io(error):
 
 def game_size(folder):
     require(folder not in (Path("/"), Path.home()) and not root.is_relative_to(folder),
-            "Select a separate game folder to avoid copying the data folder recursively")
+            tr("Select a separate game folder to avoid copying the data folder recursively", "请选择独立的游戏目录，避免递归复制数据目录"))
     return sum(p.stat().st_size for p in game_files(folder))
 
 
@@ -896,10 +904,10 @@ def prepare_trial(game, profile, tmp):
     prefix = data/kind/game
     prefix.parent.mkdir(parents=True)
     if origin.exists():
-        require(not origin.is_symlink(), "Refusing to copy an external prefix")
+        require(not origin.is_symlink(), tr("Refusing to copy an external prefix", "拒绝复制外部 Prefix"))
         copy_tree(origin,prefix)
         require(not any(p.is_symlink() for p in (prefix/"drive_c",prefix/"drive_c/windows",prefix/"home")),
-                "Refusing to write outside the prefix via symlink")
+                tr("Refusing to write outside the prefix via symlink", "拒绝通过 Prefix 符号链接写入外部目录"))
         game_link = prefix/"drive_c/Game"
         if game_link.is_symlink():
             game_link.unlink()
@@ -919,7 +927,7 @@ def prepare_trial(game, profile, tmp):
         shutil.copyfile(state,shadow)
     if ge or profile["graphics"] != saved_mode(game) or (profile["graphics"] != "reset" and not shadow.exists()):
         if profile["graphics"] == "dxvk" and not (prefix/"system.reg").is_file():
-            raise ValueError("DXVK trials require an initialized Wine prefix")
+            raise ValueError(tr("DXVK trials require an initialized Wine prefix", "DXVK 试配需要已初始化的 Wine Prefix"))
         graphics(game,profile["graphics"],data)
     return exe
 
@@ -944,7 +952,7 @@ def trial(game, profile, tmp, audio, poll):
             until = time.monotonic()+58
             while process.poll() is None:
                 if time.monotonic() >= until:
-                    raise ValueError("Trial service timed out")
+                    raise ValueError(tr("Trial service timed out", "测试服务超时"))
                 poll()
                 time.sleep(0.2)
         finally:
@@ -1083,68 +1091,86 @@ def load_report(game):
     return report
 
 
+# Only translate presentation fields. Reports, checks and profiles keep stable values.
+STATUS_ZH = {en:zh for zh,en in LEGACY_STATUS.items()}
+
+
+def status_text(value):
+    if ZH and value.startswith("Install failed: "):
+        return "安装失败 "+value.removeprefix("Install failed: ")
+    return STATUS_ZH.get(value,value) if ZH else value
+
+
 def trial_name(label):
-    return MEDIA.get(label.removeprefix("Media "),label)
+    suffix = " (after repair)"
+    if label.endswith(suffix):
+        label = label.removesuffix(suffix)
+        suffix = tr(suffix,"（修复后重试）")
+    else:
+        suffix = ""
+    if label.endswith(" working directory"):
+        return status_text(label.removesuffix(" working directory"))+tr(" working directory"," 工作目录")+suffix
+    return MEDIA.get(label.removeprefix("Media "),status_text(label))+suffix
 
 
 def results(report):
     counts = Counter(item["result"] for item in report["attempts"])
-    return "   ".join(f"{result} x {count}" for result,count in counts.most_common())
+    return "   ".join(f"{status_text(result)} x {count}" for result,count in counts.most_common())
 
 
 def attempts(report):
     rows = report["attempts"]
     if not rows:
-        print("Waiting for first result")
+        print(tr("Waiting for first result", "等待首个结果"))
         return
     pad = max(cells(trial_name(item["label"])) for item in rows)
     for i,item in enumerate(rows,1):
         name = trial_name(item["label"])
         mark = "*" if i == report.get("best") else " "
-        detail = item["result"]
+        detail = status_text(item["result"])
         if item.get("startup") == "Game failed to start":
-            detail = "Game failed to start / "+detail
+            detail = tr("Game failed to start / ", "游戏未能启动 / ")+detail
         if item.get("dlls") and "!video" not in item["dlls"]:
-            detail += "  Missing DLL "+" ".join(item["dlls"])
+            detail += tr("  Missing DLL ", "  缺失 DLL ")+" ".join(item["dlls"])
         if item.get("service_exit"):
-            detail += f"  Service exit {item['service_exit']}"
+            detail += tr(f"  Service exit {item['service_exit']}", f"  服务退出码 {item['service_exit']}")
         if item.get("video"):
-            detail += "  "+item["video"]
+            detail += "  "+status_text(item["video"])
         if item.get("input"):
-            detail += "  "+item["input"]
+            detail += "  "+status_text(item["input"])
         if item.get("audio"):
-            detail += "  Audio "+item["audio"]
+            detail += tr("  Audio ", "  音频 ")+status_text(item["audio"])
         print(f"{mark}{i:2}  {name}"+" "*(pad-cells(name)+2)+detail)
 
 
 def display_report(game):
     report = load_report(game)
     if report:
-        print(style(report["state"],"1")," ",results(report))
+        print(style(status_text(report["state"]),"1")," ",results(report))
         if report.get("media"):
-            section("Video preflight")
+            section(tr("Video preflight", "视频预检"))
             show_media(report["media"])
         if report.get("repair"):
-            print("Component repair",report["repair"])
-        section("Trials and results")
+            print(tr("Component repair", "组件修复"),status_text(report["repair"]))
+        section(tr("Trials and results", "方案与结果"))
         attempts(report)
         warnings = list(dict.fromkeys(line for a in report["attempts"] for line in a.get("media_errors",[])))
         if warnings:
-            section("Wine video log / D for full report")
+            section(tr("Wine video log / D for full report", "Wine 视频日志 / D 查看完整记录"))
             for line in warnings[:4]:
                 print(repr(line[:240]))
         if "best" in report:
-            print("* Recommended")
+            print(tr("* Recommended", "* 推荐配置"))
         if report.get("checks"):
-            section("Verify")
+            section(tr("Verify", "人工验收"))
         for name,state in report.get("checks",{}).items():
-            print(name," ",state)
+            print(status_text(name)," ",status_text(state))
     else:
-        print("No trials recorded")
+        print(tr("No trials recorded", "没有试配记录"))
     log = root/"errors"/game
     if log.exists():
-        section("Last run")
-        print(repr(log.read_text()[:4096]) or "None")
+        section(tr("Last run", "上次运行"))
+        print(repr(log.read_text()[:4096]) or tr("None", "无"))
     return report
 
 
@@ -1159,7 +1185,7 @@ def preflight(folder, paths, report, allow_install, poll=None):
         installed = packages(["Video codecs"])
     except (OSError,sp.SubprocessError) as error:
         report["repair"] = "Install failed: "+str(error)
-        print(report["repair"])
+        print(status_text(report["repair"]))
         return
     if installed:
         report["before_repair"] = media
@@ -1178,40 +1204,40 @@ def search(game, poll=None):
     missing = [tool for tool in ("swaymsg","grim","objdump") if not shutil.which(tool)]
     if missing and poll is None and packages(["Trial tools"]):
         missing = [tool for tool in missing if not shutil.which(tool)]
-    require(not missing,"Install trial tools with option 5: "+" ".join(missing))
+    require(not missing,tr("Install trial tools with option 5: ", "请在 5 安装试配工具 ")+" ".join(missing))
     size = game_size(exe.parent)
     prefix_bytes = max([int(run("du","-sb",p,quiet=True).split()[0])
                         for p in (root/"prefixes"/game,root/"proton"/game) if p.is_dir()] or [0])
     peak = size+max(prefix_bytes,2*1024**3)+512*1024**2
     work = Path.home()/".cache"
     work.mkdir(exist_ok=True)
-    require(not work.resolve().is_relative_to(exe.parent),"Cannot create trial copy inside game folder")
-    print("Detected engine",engine,f"  Estimated space per trial: {peak/1024**3:.2f} GiB")
-    require(shutil.disk_usage(work).free >= peak,"Insufficient space for trials")
+    require(not work.resolve().is_relative_to(exe.parent),tr("Cannot create trial copy inside game folder", "不能在游戏目录中创建测试副本"))
+    print(tr("Detected engine", "识别特征"),status_text(engine),tr(f"  Estimated space per trial: {peak/1024**3:.2f} GiB", f"  单次预计预留 {peak/1024**3:.2f} GiB"))
+    require(shutil.disk_usage(work).free >= peak,tr("Insufficient space for trials", "测试空间不足"))
     paths = media_files(exe.parent)
     video = bool(paths) or bool(imports(game) & MEDIA_DLLS)
     report = dict(engine=engine,attempts=[],state="Testing")
     index = 0
     expanded = False
     def progress():
-        screen("Auto-detect",game)
+        screen(tr("Auto-detect", "自动寻找配置"),game)
         if not index:
-            print("Checking media files:",len(paths),flush=True)
+            print(tr("Checking media files:", "正在验证音视频，文件数"),len(paths),flush=True)
             return
-        print(f"\n{style(f'[{index}/{len(profiles)}]')}  Testing  {trial_name(label)}\n")
+        print(f"\n{style(f'[{index}/{len(profiles)}]')}  {tr('Testing','正在试配')}  {trial_name(label)}\n")
         if report.get("media"):
-            print("Preflight",report["media"]["state"])
+            print(tr("Preflight", "预检"),status_text(report["media"]["state"]))
         if expanded:
             attempts(report)
         elif report["attempts"]:
             print(results(report))
         else:
-            print("Waiting for first result")
-        print("\nUp to 50 seconds per run")
-        print(style("[C]"),"Cancel  ",style("[L]"), "Hide details" if expanded else "Show details", "  Press Enter to confirm",flush=True)
+            print(tr("Waiting for first result", "等待首个结果"))
+        print(tr("\nUp to 50 seconds per run", "\n每次运行最多 50 秒"))
+        print(style("[C]"),tr("Cancel  ", "取消  "),style("[L]"), tr("Hide details", "收起明细") if expanded else tr("Show details", "本轮明细"), tr("  Press Enter to confirm", "  按回车确认"),flush=True)
 
     if poll is None:
-        if input("Test a temporary copy and send Enter to the game. Trusted games only. Type yes to start ") != "yes":
+        if input(tr("Test a temporary copy and send Enter to the game. Trusted games only. Type yes to start ", "使用临时副本试配并发送回车，仅限可信游戏。输入 yes 开始 ")) != "yes":
             return
         def poll():
             nonlocal expanded
@@ -1222,7 +1248,7 @@ def search(game, poll=None):
                 if line.strip().lower()=="l":
                     expanded = not expanded
                     progress()
-    print("C + Enter cancels. L + Enter toggles details. Up to 50 seconds per run",flush=True)
+    print(tr("C + Enter cancels. L + Enter toggles details. Up to 50 seconds per run", "C 回车取消   L 回车查看本轮明细   每次运行最多 50 秒"),flush=True)
     try:
         if video:
             preflight(exe.parent,paths,report,menu_run,poll)
@@ -1250,7 +1276,7 @@ def search(game, poll=None):
                     save_report(game,report)
                     continue
             if not interactive():
-                print(outcome["result"],outcome.get("input",""),outcome.get("audio",""),flush=True)
+                print(*(status_text(outcome.get(key,"")) for key in ("result","input","audio")),flush=True)
             save_report(game,report)
             if outcome.get("dlls"):
                 continue
@@ -1268,7 +1294,7 @@ def search(game, poll=None):
             report["signature"] = signature(game)
     save_report(game,report)
     if not interactive():
-        print(report["state"])
+        print(status_text(report["state"]))
     return report
 
 MEDIA_DLLS = {"quartz.dll","amstream.dll","mf.dll","mfplat.dll","mfreadwrite.dll","winmm.dll","mciqtz32.dll","mciavi32.dll"}
@@ -1306,12 +1332,12 @@ def media_info(path, *, allow_audio=False):
     proc = sp.run(["ffprobe","-v","error","-protocol_whitelist","file","-show_entries",
                  "format=format_name,duration:stream=codec_type,codec_name,width,height",
                  "-of","json",path],capture_output=True,timeout=30)
-    require(not proc.returncode,proc.stderr[:1024].decode(errors="replace") or "ffprobe cannot read file")
+    require(not proc.returncode,proc.stderr[:1024].decode(errors="replace") or tr("ffprobe cannot read file", "ffprobe 无法读取文件"))
     info = json.loads(proc.stdout)
     if not any(s["codec_type"]=="video" for s in info.get("streams",[])):
         if allow_audio and any(s["codec_type"]=="audio" for s in info.get("streams",[])):
             return None
-        raise ValueError("No readable video track")
+        raise ValueError(tr("No readable video track", "文件没有可读视频轨"))
     return info
 
 
@@ -1329,7 +1355,7 @@ def decode(path, backend="FFmpeg", audio=False, poll=None):
             while proc.poll() is None:
                 if poll:
                     poll()
-                require(time.monotonic()<until,backend+" decode timeout")
+                require(time.monotonic()<until,backend+tr(" decode timeout", " 解码超时"))
                 time.sleep(0.15)
         finally:
             if proc.poll() is None:
@@ -1337,17 +1363,17 @@ def decode(path, backend="FFmpeg", audio=False, poll=None):
         log.seek(0)
         detail = log.read(2048).decode(errors="replace").strip()
         require(not proc.returncode and not (backend=="FFmpeg" and detail),
-                detail or f"{backend} exited with {proc.returncode}")
+                detail or tr(f"{backend} exited with {proc.returncode}", f"{backend} 退出码 {proc.returncode}"))
 
 
 def inspect_media(folder, paths, poll=None):
     gaps = decoder_gaps()
     result = dict(missing=gaps,files=[],state="No standalone videos")
     if gaps:
-        print("Missing tools"," ".join(gaps),flush=True)
+        print(tr("Missing tools", "缺少组件")," ".join(gaps),flush=True)
     for i,path in enumerate(paths,1):
         item = dict(path=str(path.relative_to(folder)),errors={})
-        print(f"[{i}/{len(paths)}] Checking media",repr(item["path"]),flush=True)
+        print(tr(f"[{i}/{len(paths)}] Checking media", f"[{i}/{len(paths)}] 验证音视频"),repr(item["path"]),flush=True)
         try:
             info = media_info(path,allow_audio=True)
             if not info:
@@ -1376,13 +1402,13 @@ def inspect_media(folder, paths, poll=None):
 
 
 def show_media(media):
-    print("Preflight",media["state"])
+    print(tr("Preflight", "预检"),status_text(media["state"]))
     if media["missing"]:
-        print("Missing tools"," ".join(media["missing"]))
+        print(tr("Missing tools", "缺少组件")," ".join(media["missing"]))
     for item in media["files"]:
         print(repr(item["path"]),item.get("format","")," / ".join(item.get("codecs",[])))
         if not item["errors"]:
-            print("  FFmpeg and GStreamer both decoded to the end")
+            print(tr("  FFmpeg and GStreamer both decoded to the end", "  FFmpeg、GStreamer 均解码到结尾"))
         for backend,reason in item["errors"].items():
             print(" ",backend,repr(reason[:320]))
 
@@ -1396,23 +1422,23 @@ def transcode(path, info, work, cap):
         fmt = "mp4"
     video,audio = {"asf":("wmv2","wmav2"),"mpeg":("mpeg2video","mp2"),
                    "webm":("libvpx-vp9","libopus"),"avi":("mpeg4","libmp3lame")}.get(fmt,("libx264","aac"))
-    require(fmt in ("asf","mpeg","webm","avi","mov","mp4","matroska","flv"),"Unsupported for transcoding: "+fmt)
+    require(fmt in ("asf","mpeg","webm","avi","mov","mp4","matroska","flv"),tr("Unsupported for transcoding: ", "暂不支持转码 ")+fmt)
     output = work/("converted."+fmt)
-    print("Transcode",repr(path.name),fmt,video,audio,flush=True)
+    print(tr("Transcode", "转码"),repr(path.name),fmt,video,audio,flush=True)
     run("ffmpeg","-nostdin","-n","-xerror","-loglevel","error","-protocol_whitelist","file",
         "-i",path,"-map","0:v:0","-map","0:a?","-vf","pad=ceil(iw/2)*2:ceil(ih/2)*2",
         "-c:v",video,"-pix_fmt","yuv420p","-b:v","4M","-c:a",audio,"-ac","2",
         "-af","aresample=async=1,asetpts=STARTPTS+N/SR/TB",
         "-f",fmt,"-fs",str(cap),output,timeout=3600)
-    require(output.stat().st_size < cap,"Transcoding size limit exceeded")
+    require(output.stat().st_size < cap,tr("Transcoding size limit exceeded", "超过转码大小限制"))
     result = media_info(output)
     for obj in (info,result):
-        require("duration" in obj["format"],"Unknown duration. Cannot verify transcoding")
+        require("duration" in obj["format"],tr("Unknown duration. Cannot verify transcoding", "时长未知，无法验证转码是否完整"))
     require(abs(float(result["format"]["duration"])-float(info["format"]["duration"])) < 0.5,
-            "Duration mismatch after transcoding")
+            tr("Duration mismatch after transcoding", "转码前后时长不符"))
     def tracks(meta):
         return sum(s["codec_type"]=="audio" for s in meta["streams"])
-    require(tracks(info)==tracks(result),"Audio track count changed after transcoding")
+    require(tracks(info)==tracks(result),tr("Audio track count changed after transcoding", "转码前后音轨数量不符"))
     decode(output)
     decode(output,"GStreamer",tracks(result)>0)
     return output
@@ -1425,55 +1451,55 @@ def convert_game(game, path, new_id):
     config_path = root/"games"/(game_id(new_id)+".toml")
     require(new_id != game and not any(os.path.lexists(root/d/new_id) for d in
             ("prefixes","proton","wine","copies","game-cwd","auto")) and not os.path.lexists(config_path),
-            "Use a new game ID")
+            tr("Use a new game ID", "请使用全新游戏 ID"))
     size = game_size(folder)
     paths = media_files(folder)
     if path is not None:
-        require(path in paths,"Only standalone game videos are allowed")
+        require(path in paths,tr("Only standalone game videos are allowed", "只允许独立游戏视频文件"))
         paths = [path]
     jobs = []
     for source in paths:
         info = media_info(source,allow_audio=path is None)
         if info:
             jobs.append((source,info,max(source.stat().st_size*4,256*1024**2)))
-    require(jobs,"No standalone videos to convert")
+    require(jobs,tr("No standalone videos to convert", "未发现可转换的独立视频"))
     copies = root/"copies"
     copies.mkdir(exist_ok=True)
-    require(not copies.is_symlink() and not copies.resolve().is_relative_to(folder),"Invalid copy folder")
+    require(not copies.is_symlink() and not copies.resolve().is_relative_to(folder),tr("Invalid copy folder", "副本目录异常"))
     # Bound expansion for low bitrate sources and keep disk space for the prefix.
     peak = size+sum(cap for _,_,cap in jobs)+2*1024**3
-    require(shutil.disk_usage(copies).free > peak,"Insufficient space for transcoded copy")
-    print(f"Videos: {len(jobs)}. Estimated space including runtime: {peak/1024**3:.2f} GiB",flush=True)
+    require(shutil.disk_usage(copies).free > peak,tr("Insufficient space for transcoded copy", "转码副本空间不足"))
+    print(tr(f"Videos: {len(jobs)}. Estimated space including runtime: {peak/1024**3:.2f} GiB", f"视频 {len(jobs)} 个，含运行空间预计预留 {peak/1024**3:.2f} GiB"),flush=True)
     with tempfile.TemporaryDirectory(dir=copies) as tmp:
         copy = Path(tmp)/"game"
         copy_tree(folder,copy)
         for source,info,cap in jobs:
             dst = copy/source.relative_to(folder)
-            require(dst.resolve(strict=True).is_relative_to(copy) and dst.is_file(),"Invalid file in copy")
+            require(dst.resolve(strict=True).is_relative_to(copy) and dst.is_file(),tr("Invalid file in copy", "副本文件异常"))
             transcode(dst,info,Path(tmp),cap).replace(dst)
         target = copies/new_id
-        require(not target.exists() and not target.is_symlink(), "Destination copy already exists")
+        require(not target.exists() and not target.is_symlink(), tr("Destination copy already exists", "目标副本已存在"))
         copy.rename(target)
         try:
             write_game(config_path,dict(cfg,exe=str(target/exe.name)))
         except BaseException:
             target.rename(copy)
             raise
-    print("Created separate copy",new_id,target)
+    print(tr("Created separate copy", "已建立独立副本"),new_id,target)
 
 
 def automatic_copy(game):
-    print("Transcode all standalone videos in a new copy. Originals kept. Subtitles or extra tracks may be lost.")
+    print(tr("Transcode all standalone videos in a new copy. Originals kept. Subtitles or extra tracks may be lost.", "将所有独立视频转码至新游戏副本，保留原件。字幕或附加轨可能丢失。"))
     new_id = game+"-video"
     if (root/"games"/(new_id+".toml")).exists():
-        new_id = game_id(input(f"{new_id} exists. Enter a new game ID > ").strip())
-    if input(f"Only convert authorized files. Type yes to create {new_id} > ")!="yes":
+        new_id = game_id(input(tr(f"{new_id} exists. Enter a new game ID > ", f"{new_id} 已存在，请输入新游戏 ID > ")).strip())
+    if input(tr(f"Only convert authorized files. Type yes to create {new_id} > ", f"仅限有权转换的文件，输入 yes 创建 {new_id} > "))!="yes":
         return
     if any(not shutil.which(tool) for tool in ("ffmpeg","ffprobe","gst-launch-1.0")):
         if not packages(["Video codecs"]):
             return
     convert_game(game,None,new_id)
-    if input("Type yes to auto-detect settings for the copy, Enter to go back > ")=="yes":
+    if input(tr("Type yes to auto-detect settings for the copy, Enter to go back > ", "输入 yes 对新副本自动寻找配置，回车返回 > "))=="yes":
         report = search(new_id)
         if report:
             display_report(new_id)
@@ -1482,39 +1508,50 @@ def automatic_copy(game):
 def media_menu(game):
     cfg = config(game)
     folder = Path(cfg["exe"]).resolve().parent
-    option = choose(["Check codecs","Media backend","SSH frame rate","Transcode copy","Install codecs","Silent SSH preview, any key skips","Auto-copy and convert all videos"],title="Video actions")
+    options = {
+        "Check codecs": "检查视频与解码器",
+        "Media backend": "多媒体后端",
+        "SSH frame rate": "SSH 帧率",
+        "Transcode copy": "转码为独立游戏副本",
+        "Install codecs": "安装解码工具",
+        "Silent SSH previe": "undefined",
+        "any key skips": "undefined",
+        "Auto-copy and convert all videos": "自动生成兼容副本（全部视频）",
+    }
+    labels = options if ZH else {}
+    option = choose(list(options),labels,tr("Video actions","视频操作"))
     if option.startswith("Install"):
         if packages(["Video codecs"]):
-            print("Installed. Check videos again")
+            print(tr("Installed. Check videos again", "已安装，请重新检查视频"))
     elif option.startswith("Auto"):
         automatic_copy(game)
     elif option in ("Media backend","SSH frame rate"):
-        screen(option,game)
+        screen(labels.get(option,option),game)
         prefs = cfg.setdefault("compat",{})
         if option=="Media backend":
-            prefs["video"] = choose(["Default",*MEDIA],MEDIA,"Decoder").replace("Default","")
+            prefs["video"] = choose(["",*MEDIA],{"":tr("Default","默认"),**MEDIA},tr("Decoder","解码方式"))
         else:
-            prefs["fps"] = int(choose(["10","15","24","30"],title="FPS cap"))
+            prefs["fps"] = int(choose(["10","15","24","30"],title=tr("FPS cap", "帧率上限")))
         write_game(root/"games"/(game+".toml"),cfg)
         return True
     else:
-        screen("Video files",game)
+        screen(tr("Video files", "视频文件"),game)
         paths = media_files(folder)
         if shutil.which("objdump"):
-            print("API hints",", ".join(sorted(imports(game) & MEDIA_DLLS)) or "Unknown or loaded dynamically")
-        require(paths,"No standalone videos. Test packed videos with auto-detect and in-game playback")
+            print(tr("API hints", "接口线索"),", ".join(sorted(imports(game) & MEDIA_DLLS)) or tr("Unknown or loaded dynamically", "未知或动态加载"))
+        require(paths,tr("No standalone videos. Test packed videos with auto-detect and in-game playback", "未发现独立视频。封包内的视频请通过试配和游戏内播放验收"))
         choices = {repr(str(p.relative_to(folder))):p for p in paths}
-        path = choices[choose(list(choices),title="Select file")]
+        path = choices[choose(list(choices),title=tr("Select file", "选择文件"))]
         if option.startswith("SSH"):
             run(os.environ["LOLI_BIN"],"terminal","--size",cfg["size"],"--","ffplay",
                 "-loglevel","error","-fs","-an","-exitonkeydown","-autoexit","-protocol_whitelist","file",path,timeout=3600)
         elif option.startswith("Check"):
             preflight(folder,[path],{},True)
         else:
-            print("Copy the whole game and convert selected videos in the copy. Main video and audio kept. Subtitles or extra tracks may be lost.")
-            print("Game size",round(game_size(folder)/1024**3,2),"GiB")
-            if input("Only convert authorized standalone files. Type yes to continue ")=="yes":
-                convert_game(game,path,input("New game ID ").strip())
+            print(tr("Copy the whole game and convert selected videos in the copy. Main video and audio kept. Subtitles or extra tracks may be lost.", "将复制整个游戏并替换副本内的选定视频。保留主视频和音轨，可能丢失字幕或附加轨道。"))
+            print(tr("Game size", "游戏大小"),round(game_size(folder)/1024**3,2),"GiB")
+            if input(tr("Only convert authorized standalone files. Type yes to continue ", "仅限有权转换的独立文件，输入 yes 继续 "))=="yes":
+                convert_game(game,path,input(tr("New game ID ", "新游戏 ID ")).strip())
 
 
 
@@ -1528,7 +1565,7 @@ def use_profile(game, profile):
     old_mode = saved_mode(game)
     target = Path(profile["wine"]) if profile["wine"] else None
     if target:
-        require(target.is_absolute() and target.is_file() and os.access(target,os.X_OK),"Runtime no longer available")
+        require(target.is_absolute() and target.is_file() and os.access(target,os.X_OK),tr("Runtime no longer available", "运行时已失效"))
     def workdir(enabled):
         if enabled:
             cwd.mkdir(parents=True,exist_ok=True)
@@ -1559,23 +1596,23 @@ def use_profile(game, profile):
 
 def accept(game):
     report = load_report(game)
-    require("best" in report and report["state"] != "Testing","Finish auto-detection first")
-    require(signature(game)==report["signature"],"Game, settings or environment changed. Run auto-detect again")
+    require("best" in report and report["state"] != "Testing",tr("Finish auto-detection first", "请先完成试配"))
+    require(signature(game)==report["signature"],tr("Game, settings or environment changed. Run auto-detect again", "游戏、配置或环境已变，请重新试配"))
     choice = report["attempts"][report["best"]-1]
     profile = choice["profile"]
-    print(style(trial_name(choice["label"])),choice["result"])
-    section("Recommended")
-    print("Runtime   ",repr(profile["wine"]))
-    print("Work dir  ",r"C:\Game" if profile["cwd"] else "Default")
-    print("Graphics  ",GRAPHICS[profile["graphics"]])
-    labels = dict(codepage="Code page",fonts="Font map",dlls="DLL order",requires="Libraries",video="Video",fps="FPS cap")
+    print(style(trial_name(choice["label"])),status_text(choice["result"]))
+    section(tr("Recommended", "推荐配置"))
+    print(tr("Runtime   ", "运行时   "),repr(profile["wine"]))
+    print(tr("Work dir  ", "工作目录 "),r"C:\Game" if profile["cwd"] else tr("Default", "默认"))
+    print(tr("Graphics  ", "图形后端 "),GRAPHICS[profile["graphics"]])
+    labels = dict(codepage=tr("Code page", "代码页"),fonts=tr("Font map", "字体映射"),dlls=tr("DLL order", "DLL 顺序"),requires=tr("Libraries", "依赖"),video=tr("Video", "视频"),fps=tr("FPS cap", "帧率"))
     for key,value in profile["compat"].items():
         print(labels.get(key,key)," ",repr(value))
-    if input("Apply settings? Launching will use this game's saves. Type yes to continue ")!="yes":
+    if input(tr("Apply settings? Launching will use this game's saves. Type yes to continue ", "应用此配置？正式启动将使用本游戏的存档，输入 yes 继续 "))!="yes":
         return
-    require(signature(game)==report["signature"],"Settings changed. Run auto-detect again")
+    require(signature(game)==report["signature"],tr("Settings changed. Run auto-detect again", "配置已变，请重新试配"))
     require(choice["profile"] in [p for _,p in candidates(game,report["engine"],True)],
-            "Recommendation expired. Run auto-detect again")
+            tr("Recommendation expired. Run auto-detect again", "推荐项失效，请重新试配"))
     use_profile(game,choice["profile"])
     report.update(signature=signature(game),state="Applied, verify manually")
     save_report(game,report)
@@ -1584,14 +1621,14 @@ def accept(game):
 def verify_game(game):
     report = load_report(game)
     require(report.get("signature")==signature(game) and "Applied" in report.get("state",""),
-            "Run auto-detect and apply the current recommendation first")
+            tr("Run auto-detect and apply the current recommendation first", "请先试配并应用当前版本的配置"))
     fields = ["Text language and fonts","Display and input","Save, restart and load","Video start, end and return to game","Skip video","Audio sync"]
     answers = {}
-    grid([("Y","Pass"),("N","Fail"),("-","N/A"),("Enter","Not tested")],"Verification options")
-    section("Verify each item")
+    grid([("Y",tr("Pass", "通过")),("N",tr("Fail", "失败")),("-",tr("N/A", "不适用")),(tr("Enter", "回车"),tr("Not tested", "未试配"))],tr("Verification options", "验收选项"))
+    section(tr("Verify each item", "逐项确认"))
     for i,name in enumerate(fields,1):
-        key = input(style(f"[{i}/{len(fields)}]")+" "+name+" > ").strip().lower()
-        require(key in ("y","n","-",""),"Invalid answer. Previous results kept")
+        key = input(style(f"[{i}/{len(fields)}]")+" "+status_text(name)+" > ").strip().lower()
+        require(key in ("y","n","-",""),tr("Invalid answer. Previous results kept", "无效答案，未更改原记录"))
         answers[name] = {"y":"Pass","n":"Fail","-":"N/A","":"Not tested"}[key]
     report["checks"] = answers
     report["state"] = "Applied, "+("verification failed" if "Fail" in answers.values() else
@@ -1601,7 +1638,7 @@ def verify_game(game):
 
 
 def reset_game(game):
-    if input("Reset runtime, working directory, compatibility and video settings? Game and saves kept. Type yes to continue ")=="yes":
+    if input(tr("Reset runtime, working directory, compatibility and video settings? Game and saves kept. Type yes to continue ", "恢复默认运行时、工作目录、兼容和视频设置，保留游戏和存档。输入 yes 继续 "))=="yes":
         use_profile(game,dict(wine=None,graphics="reset",compat={},cwd=False))
         (root/"auto"/game).unlink(missing_ok=True)
         report = load_report(game)
@@ -1615,47 +1652,47 @@ def summary(game):
     cfg = config(game)
     exe = Path(cfg["exe"])
     prefs = cfg.get("compat",{})
-    engine = identify(exe) if exe.is_file() else "EXE missing"
+    engine = identify(exe) if exe.is_file() else tr("EXE missing", "程序缺失")
     report = load_report(game)
     mode = saved_mode(game)
-    video = prefs.get("video") or "Default"
-    grid([("Engine",engine),("Graphics",GRAPHICS.get(mode,mode)),("Locale",prefs.get("codepage") or "Inherit"),
-          ("Video",MEDIA.get(video,video)),("FPS cap",prefs.get("fps",30)),("Audio","On" if cfg["audio"] else "Muted")])
+    video = prefs.get("video") or tr("Default", "默认")
+    grid([(tr("Engine", "特征"),status_text(engine)),(tr("Graphics", "图形"),GRAPHICS.get(mode,mode)),(tr("Locale", "区域"),prefs.get("codepage") or tr("Inherit", "继承")),
+          (tr("Video", "视频"),MEDIA.get(video,video)),(tr("FPS cap", "帧率上限"),prefs.get("fps",30)),(tr("Audio", "声音"),tr("On", "开") if cfg["audio"] else tr("Muted", "静音"))])
     state = report.get("state","Not tested")
     if report and report.get("signature") != signature(game):
-        print("Trials ",style("Outdated report. Run auto-detect again","33"))
+        print(tr("Trials ", "试配 "),style(tr("Outdated report. Run auto-detect again", "记录已过期，请重新试配"),"33"))
         return
-    print("Trials ",style(state,"33" if state == "No working configuration found" else "1"))
+    print(tr("Trials ", "试配 "),style(status_text(state),"33" if state == "No working configuration found" else "1"))
     if report.get("media"):
-        print("Video ",report["media"]["state"])
+        print(tr("Video ", "解码 "),status_text(report["media"]["state"]))
     if "best" in report:
         recommended = report["attempts"][report["best"]-1]
         if recommended.get("video"):
-            print(style(recommended["video"]+", press L for details","33"))
+            print(style(status_text(recommended["video"])+tr(", press L for details", "，按 L 查看"),"33"))
     if state == "No working configuration found":
-        print("Results ",results(report))
+        print(tr("Results ", "结果 "),results(report))
     elif "best" in report:
-        print("Best ",trial_name(report["attempts"][report["best"]-1]["label"]))
+        print(tr("Best ", "推荐 "),trial_name(report["attempts"][report["best"]-1]["label"]))
 
 
-RUNTIMES = [("1","Install/update"),("2","Import package"),("3","Select version"),
-            ("4","Uninstall"),("5","Server tools"),("6","Check Vulkan")]
-COMPAT = [("c","Auto-detect"),("y","Apply best"),("h","Verify"),
-          ("l","Reports"),("f","Video and FPS"),("0","Reset settings")]
+RUNTIMES = [("1",tr("Install/update", "在线安装或更新")),("2",tr("Import package", "导入可信离线包")),("3",tr("Select version", "选择或回退版本")),
+            ("4",tr("Uninstall", "卸载版本")),("5",tr("Server tools", "服务器组件")),("6",tr("Check Vulkan", "检查 Vulkan"))]
+COMPAT = [("c",tr("Auto-detect", "自动寻找配置")),("y",tr("Apply best", "应用推荐")),("h",tr("Verify", "人工验收")),
+          ("l",tr("Reports", "诊断记录")),("f",tr("Video and FPS", "视频与帧率")),("0",tr("Reset settings", "恢复默认配置"))]
 
 
 def dashboard(game, names, tools):
-    screen("Runtimes" if not tools else "Compatibility",game)
+    screen(tr("Runtimes", "运行时管理") if not tools else tr("Compatibility", "兼容性管理"),game)
     wine = selection(game)
     if not wine.is_symlink():
         wine = root/"wine-default"
-    current_wine = wine.readlink() if wine.is_symlink() else Path(shutil.which("wine") or "Not found")
+    current_wine = wine.readlink() if wine.is_symlink() else Path(shutil.which("wine") or tr("Not found", "未找到"))
     if tools and current_wine.is_relative_to(store):
         current_wine = current_wine.relative_to(store).parts[0]
     compact = width() < 57
     if not compact:
         print()
-    print(f"Wine  {current_wine}    Managed: {len(names)}")
+    print(tr(f"Wine  {current_wine}    Managed: {len(names)}", f"环境  {current_wine}    托管版本 {len(names)}"))
     if not tools:
         if names:
             print("  ".join(names))
@@ -1665,13 +1702,13 @@ def dashboard(game, names, tools):
         try:
             summary(game)
         except (OSError,ValueError,KeyError,sp.SubprocessError) as error:
-            print(style("Status unavailable","33"),error)
-        grid(COMPAT,"Testing and diagnostics")
-        grid(tools,"Libraries and graphics")
-    grid(RUNTIMES,"Runtimes")
+            print(style(tr("Status unavailable", "状态不可用"),"33"),error)
+        grid(COMPAT,tr("Testing and diagnostics", "试配与诊断"))
+        grid(tools,tr("Libraries and graphics", "依赖与图形"))
+    grid(RUNTIMES,tr("Runtimes", "运行时管理"))
     if not compact:
         print()
-    print(style("[B]")+" Back",end="    ")
+    print(style("[B]")+tr(" Back", " 返回"),end="    ")
 
 
 def menu(game):
@@ -1681,16 +1718,16 @@ def menu(game):
     while True:
         names = sorted(p.parent.name for p in store.glob("*/.loli.json"))
         tools = [] if default else [
-            ("7","Scan libraries"),("8","Auto-repair"),("9","Add component"),
-            ("g","Graphics"),("a","Pre-launch fix "+("On" if marker.is_file() else "Off"))]
+            ("7",tr("Scan libraries", "扫描依赖")),("8",tr("Auto-repair", "自动修复")),("9",tr("Add component", "指定组件")),
+            ("g",tr("Graphics", "图形后端")),("a",tr("Pre-launch fix ", "启动前修复 ")+(tr("On", "开") if marker.is_file() else tr("Off", "关")))]
         if not first:
             dashboard(game,names,tools)
-        key = first or input("Select action > ").strip().lower()
+        key = first or input(tr("Select action > ", "选择管理操作 > ")).strip().lower()
         first = ""
         if key in ("","b"):
             return
         actions = dict(RUNTIMES+tools+([] if default else COMPAT))
-        screen(actions.get(key,"Runtimes"),game)
+        screen(actions.get(key,tr("Runtimes", "运行时管理")),game)
         try:
             readonly = key == "6" or (key in ("7","l") and not default)
             with contextlib.nullcontext() if readonly else exclusive():
@@ -1701,10 +1738,10 @@ def menu(game):
                 elif key == "l" and not default:
                     report = display_report(game)
                     if report:
-                        first = input("\n"+style("[D]")+" Raw report   Enter for menu > ").strip().lower()
+                        first = input("\n"+style("[D]")+tr(" Raw report   Enter for menu > ", " 原始报告   回车返回菜单 > ")).strip().lower()
                         if first != "d":
                             continue
-                        screen("Raw report",game)
+                        screen(tr("Raw report", "原始报告"),game)
                         print(json.dumps(report,ensure_ascii=False,indent=2))
                 elif not default and key == "c":
                     report = search(game)
@@ -1717,7 +1754,7 @@ def menu(game):
                             best.get("video")=="Video playback issue" or
                             not best and any(a.get("video")=="Video playback issue" for a in report["attempts"])):
                         continue
-                    screen("Video settings",game)
+                    screen(tr("Video settings", "视频兼容性"),game)
                     show_media(media)
                     automatic_copy(game)
                 elif not default and key in ("y","h","0"):
@@ -1727,64 +1764,64 @@ def menu(game):
                     if media_menu(game):
                         continue
                 elif key == "1":
-                    kind = choose(CHANNELS,title="Release channel")
-                    screen("Install/update",game)
+                    kind = choose(CHANNELS,title=tr("Release channel", "组件与发行渠道"))
+                    screen(tr("Install/update", "在线安装或更新"),game)
                     rows = catalog(kind)
                     versions = {f"{v}   {size/1048576:.1f} MiB": (v,url,sha,size) for v,url,sha,size in rows}
-                    v,url,sha,size = versions[choose(list(versions),title=kind+" versions")]
+                    v,url,sha,size = versions[choose(list(versions),title=kind+tr(" versions", " 可选版本"))]
                     install(kind, v, download(url,sha,size), sha)
                 elif key == "2":
-                    kind = choose(CHANNELS,title="Release channel")
-                    screen("Import package",game)
-                    section(kind+" offline package")
-                    version = name_ok(input("Version name > ").strip())
-                    path = Path(input("Absolute path to trusted package > ").strip())
-                    require(path.is_absolute(), "Enter an absolute path")
-                    sha = input("SHA-256 from a trusted source > ").strip().lower()
+                    kind = choose(CHANNELS,title=tr("Release channel", "组件与发行渠道"))
+                    screen(tr("Import package", "导入可信离线包"),game)
+                    section(kind+tr(" offline package", " 离线包信息"))
+                    version = name_ok(input(tr("Version name > ", "版本名 > ")).strip())
+                    path = Path(input(tr("Absolute path to trusted package > ", "可信安装包绝对路径 > ")).strip())
+                    require(path.is_absolute(), tr("Enter an absolute path", "请输入绝对路径"))
+                    sha = input(tr("SHA-256 from a trusted source > ", "来自可信来源的 SHA-256 > ")).strip().lower()
                     install(kind,version,path,sha)
                 elif key == "3":
                     kinds = ({"umu"} if default else {"ge"}) | {"stable","staging","devel"}
                     choice = choose(["reset", "Wine path"] + [n for n in names if n.split("-",1)[0] in kinds],
-                                    {"reset":"Reset to default"},"Available runtimes")
+                                    {"Wine path":tr("Wine path","Wine 绝对路径"),"reset":tr("Reset to default", "恢复默认版本")},tr("Available runtimes", "可选运行时"))
                     if choice == "Wine path":
-                        choice = input("Absolute path to trusted Wine ").strip()
-                        require(choice.startswith("/"), "Absolute path required")
+                        choice = input(tr("Absolute path to trusted Wine ", "可信 Wine 绝对路径 ")).strip()
+                        require(choice.startswith("/"), tr("Absolute path required", "需要绝对路径"))
                     select(game,choice)
                     continue
                 elif key == "4":
-                    name = choose(names,title="Installed versions")
-                    if input(f"Uninstall {name}? Type yes to continue ") == "yes":
+                    name = choose(names,title=tr("Installed versions", "已安装的版本"))
+                    if input(tr(f"Uninstall {name}? Type yes to continue ", f"卸载 {name}？输入 yes 继续 ")) == "yes":
                         remove(name)
                 elif key == "5":
-                    packages([choose(list(PACKAGES),title="Server tools")])
+                    packages([choose(list(PACKAGES),PACKAGE_LABELS,title=tr("Server tools", "服务器组件"))])
                 elif not default and key == "8":
                     repair(game)
                 elif not default and key == "9":
-                    verb = choose(RECIPES,title="Components")
-                    if input(f"Accept the {verb} license and install online? Type yes to continue ") == "yes":
+                    verb = choose(RECIPES,title=tr("Components", "依赖组件"))
+                    if input(tr(f"Accept the {verb} license and install online? Type yes to continue ", f"接受 {verb} 许可并联网安装？输入 yes 继续 ")) == "yes":
                         provision(game,[verb])
                         scan(game)
                 elif not default and key == "g":
-                    graphics(game,choose(list(GRAPHICS),GRAPHICS,"Renderer"))
+                    graphics(game,choose(list(GRAPHICS),GRAPHICS,tr("Renderer", "渲染方式")))
                     continue
                 elif not default and key == "a":
                     if marker.is_file():
                         marker.unlink()
-                    elif input("Trusted games only. Allow automatic downloads of missing Wine and known dependencies before launch and accept their licenses? Type yes to enable ") == "yes":
+                    elif input(tr("Trusted games only. Allow automatic downloads of missing Wine and known dependencies before launch and accept their licenses? Type yes to enable ", "仅用于可信游戏。允许启动前联网安装缺失的 Wine、已知依赖并接受相应许可？输入 yes 开启 ")) == "yes":
                         marker.parent.mkdir(exist_ok=True)
                         marker.touch(exist_ok=False)
                     continue
                 else:
-                    print(style("Invalid option","33"))
+                    print(style(tr("Invalid option", "无效选项"),"33"))
         except SelectionCancelled:
             continue
         except KeyboardInterrupt:
-            print("Cancelled")
+            print(tr("Cancelled", "操作已取消"))
         except BlockingIOError:
-            print("Game or install task running. Try again later")
+            print(tr("Game or install task running. Try again later", "游戏或安装任务正在运行，请稍后重试"))
         except (OSError, ValueError, KeyError, sp.SubprocessError, tarfile.TarError) as e:
-            print(style("Action failed","33"), e)
-        first = input("\nEnter for menu or type a shortcut > ").strip().lower()
+            print(style(tr("Action failed", "操作未完成"),"33"), e)
+        first = input(tr("\nEnter for menu or type a shortcut > ", "\n回车返回菜单，或输入快捷键 > ")).strip().lower()
 
 
 if __name__ == "__main__":
@@ -1797,4 +1834,4 @@ if __name__ == "__main__":
         else:
             menu(game)
     except (OSError, ValueError, KeyError, sp.SubprocessError, tarfile.TarError, EOFError, KeyboardInterrupt) as e:
-        sys.exit(f"Compatibility action stopped: {e}")
+        sys.exit(tr(f"Compatibility action stopped: {e}", f"兼容性操作停止 {e}"))

@@ -48,6 +48,40 @@ Linux Server
                  View working directory mode. game uses C:\\Game, --reset uses Wine
   doctor [--audio] Check server dependencies and optionally audio support";
 
+#[cfg(target_os = "linux")]
+fn menu_help() -> &'static str {
+    ui::tr(
+        HELP,
+        "LOLI (LOLI Offers Literature Anywhere)
+
+用法  loli <命令>
+
+  -V, --version  显示版本
+  -h, --help     显示帮助
+
+Linux 服务端
+  menu           打开游戏库、会话和设置，T 进入工具，M 连接独立 SSH 播放通道
+  list           列出已登记的游戏和已有 Wine Prefix
+  headless [--size 960x540|1280x720|1920x1080] -- 程序 [参数...]
+                 在私有虚拟显示器中运行图形程序（默认 1280x720）
+  terminal [--size 同上] -- 程序 [参数...]
+                 自动使用 Kitty Graphics 或 Sixel 显示窗口，按 Ctrl+] 再按 q 退出
+  play 游戏ID [--size 同上] -- 游戏.exe [参数...] [-audio_on|-audio_off]
+                 后台启动并连接游戏，按 Ctrl+] 再按 q 断开，应用游戏菜单中的兼容设置
+                 默认静音，-audio_on 启用独立音频流，需另接播放器
+  audio          输出当前有声游戏的 Ogg Opus 流，使用独立的 ssh -T 通道
+  attach         重新连接当前游戏的画面和输入
+  status         查询后台游戏状态
+  wine 游戏ID [Wine程序绝对路径 | --reset]
+                 查询或设置该游戏的 Wine，--reset 恢复全局默认或 PATH 中的 wine
+                 游戏库 V 管理版本，C 兼容性管理，F 视频解码、转码和 SSH 帧率
+                 游戏设置 11 修复依赖并选择图形后端，C 自动试配，L 诊断，Y 应用推荐
+  cwd 游戏ID [game | --reset]
+                 查询工作目录模式，game 固定为 C:\\Game，--reset 恢复 Wine 默认
+  doctor [--audio] 检查游戏运行所需的外部程序，可选检查有声模式",
+    )
+}
+
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let command = args.next().unwrap_or_else(|| {

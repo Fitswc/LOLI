@@ -1,5 +1,31 @@
 //! Interactive SSH pages. Keep command output and the audio stream unformatted.
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{env, fmt::Display};
+
+static CHINESE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_chinese(on: bool) {
+    CHINESE.store(on, Ordering::Relaxed);
+}
+
+pub fn chinese() -> bool {
+    CHINESE.load(Ordering::Relaxed)
+}
+
+pub fn tr<'a>(en: &'a str, zh: &'a str) -> &'a str {
+    if chinese() { zh } else { en }
+}
+
+macro_rules! fmt_ui {
+    ($en:literal, $zh:literal $(, $arg:expr)* $(,)?) => {
+        if crate::ui::chinese() {
+            format!($zh $(, $arg)*)
+        } else {
+            format!($en $(, $arg)*)
+        }
+    };
+}
+pub(crate) use fmt_ui;
 
 fn ansi() -> bool {
     env::var("TERM").is_ok_and(|term| !term.is_empty() && term != "dumb")
@@ -79,7 +105,11 @@ impl Page {
 
     pub fn field(&self, n: usize, label: &str, value: &str) {
         let gap = 12usize.saturating_sub(cells(label)).max(1);
-        let value = if value.is_empty() { "Not set" } else { value };
+        let value = if value.is_empty() {
+            tr("Not set", "未设置")
+        } else {
+            value
+        };
         println!(
             "{}{} {label}{}{value}",
             if n < 10 { " " } else { "" },
