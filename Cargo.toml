@@ -1,0 +1,16 @@
+[package]
+name = "loli"
+description = "LOLI Offers gaL Anywhere"
+version = "0.0.4"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

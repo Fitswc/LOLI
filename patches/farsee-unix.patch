@@ -1,0 +1,152 @@
+--- a/src/rfb/encoding_cursor_desktopsize.c
++++ b/src/rfb/encoding_cursor_desktopsize.c
+@@ -25,6 +25,10 @@
+         return RFB_ERR_INTERNAL;
+     }
+     memset(cursor, 0, sizeof *cursor);
++    // WayVNC sends an empty cursor on reconnect when the pointer is hidden.
++    if (rh->width == 0 && rh->height == 0 && payload_len == 0) {
++        return RFB_OK;
++    }
+     if (rh->width == 0 || rh->height == 0) {
+         return RFB_ERR_PROTOCOL;
+     }
+--- a/src/app/cli_target.c
++++ b/src/app/cli_target.c
+@@ -86,6 +86,12 @@
+     }
+ 
+     const char *rest = s;
++    // LOLI: pass the absolute Unix socket URI intact to the resolver.
++    if (strncmp(rest, "unix:///", 8) == 0) {
++        out->proto = FARSEE_CLI_PROTO_RFB;
++        return rest[8] != '\0' &&
++               copy_bounded(out->host, sizeof out->host, rest, strlen(rest));
++    }
+     // Scheme: rdp:// or vnc:// (case-insensitive letters, fixed schemes).
+     if (strncmp(rest, "rdp://", 6) == 0 || strncmp(rest, "RDP://", 6) == 0) {
+         out->proto = FARSEE_CLI_PROTO_RDP;
+--- a/src/io/socket_posix.c
++++ b/src/io/socket_posix.c
+@@ -41,6 +41,7 @@
+ }
+ 
+ #include <sys/socket.h>
++#include <sys/un.h>
+ #include <sys/types.h>
+ #include <netinet/in.h>
+ #include <netinet/tcp.h>
+@@ -319,6 +320,22 @@
+     if (host == NULL || out == NULL || inout_count == NULL) {
+         return RFB_ERR_INTERNAL;
+     }
++    // LOLI: use the same nonblocking adapter for a private WayVNC socket.
++    if (strncmp(host, "unix:///", 8) == 0) {
++        struct sockaddr_un addr = { .sun_family = AF_UNIX };
++        const char *path = host + 7;
++        const size_t n = strlen(path) + 1;
++        const size_t len = offsetof(struct sockaddr_un, sun_path) + n;
++        if (*inout_count == 0 || n > sizeof addr.sun_path || len > sizeof out->addr) {
++            return RFB_ERR_LIMIT;
++        }
++        memcpy(addr.sun_path, path, n);
++        *out = (rfb_io_candidate){ .family = AF_UNIX, .socktype = SOCK_STREAM,
++                                   .addr_len = len };
++        memcpy(out->addr, &addr, len);
++        *inout_count = 1;
++        return RFB_OK;
++    }
+     char port_str[8];
+     snprintf(port_str, sizeof port_str, "%u", (unsigned)port);
+     struct addrinfo hints;
+--- a/include/farsee/io_adapter.h
++++ b/include/farsee/io_adapter.h
+@@ -36,7 +36,7 @@
+     int socktype;    // SOCK_STREAM
+     int protocol;    // IPPROTO_TCP or 0
+     // sockaddr storage; the candidate owns a copy.
+-    uint8_t addr[64];
++    uint8_t addr[128]; // LOLI: include a full Linux sockaddr_un.
+     size_t addr_len;
+ } rfb_io_candidate;
+ 
+--- a/src/present/kitty_protocol.c
++++ b/src/present/kitty_protocol.c
+@@ -15,6 +15,7 @@
+ 
+ #include <stdio.h>
+ #include <string.h>
++#include <zlib.h>
+ 
+ // APC start and end. Kitty graphics uses Application Program Command:
+ // ESC _ (APC), then 'G', control fields, payload, ESC \ (ST).
+@@ -158,7 +159,22 @@
+     if (b64 == NULL) {
+         return RFB_ERR_NOMEM;
+     }
++    // LOLI: save at least two base64 groups to cover ",o=z".
++    bool compressed = false;
++    uint8_t *packed = NULL;
++    if (fmt == KITTY_FMT_RGBA32 && total_bytes > 6u &&
++        (size_t)(uLong)total_bytes == total_bytes) {
++        uLongf capacity = (uLongf)(total_bytes - 6u);
++        packed = allocator->alloc(allocator, capacity);
++        if (packed != NULL &&
++            compress2(packed, &capacity, rgba, (uLong)total_bytes, Z_BEST_SPEED) == Z_OK) {
++            rgba = packed;
++            total_bytes = capacity;
++            compressed = true;
++        }
++    }
+     size_t written = rfb_base64_encode(rgba, total_bytes, b64, b64_len);
++    if (packed != NULL) allocator->free(allocator, packed);
+     b64[written] = '\0';
+ 
+     // First chunk: include all metadata. Subsequent chunks: only m=1.
+@@ -215,8 +231,8 @@
+         char ctrl[192];
+         if (is_first) {
+             // First chunk: full metadata + m=0 (if also last) or m=1.
+-            int cn = snprintf(ctrl, sizeof ctrl, "%s,m=%u",
+-                              ctrl_first, is_last ? 0u : 1u);
++            int cn = snprintf(ctrl, sizeof ctrl, "%s%s,m=%u",
++                              ctrl_first, compressed ? ",o=z" : "", is_last ? 0u : 1u);
+             if (cn <= 0 || (size_t)cn >= sizeof ctrl) {
+                 allocator->free(allocator, b64);
+                 rfb_buffer_truncate(out, mark);
+--- a/src/app/live_shell.c
++++ b/src/app/live_shell.c
+@@ -455,7 +455,13 @@
+ 
+     char line[384];
+     int n;
+-    if (farsee_live_demux_leader_is_armed(&s->demux)) {
++    if (strncmp(host, "unix:///", 8) == 0) {
++        // A private socket has no TCP port. Leave room for controls on narrow terminals.
++        const char *prefix = farsee_live_demux_leader_is_armed(&s->demux)
++                                 ? "esc cancel" : L;
++        n = snprintf(line, sizeof line, "loli  %s  q quit  +/- zoom%s",
++                     prefix, extra);
++    } else if (farsee_live_demux_leader_is_armed(&s->demux)) {
+         if (s->show_suspend && s->show_zoom) {
+             n = snprintf(
+                 line, sizeof line,
+--- a/src/app/rfb_live.c
++++ b/src/app/rfb_live.c
+@@ -110,7 +110,15 @@
+         {
+             static _Thread_local uint64_t last_link_status_ms;
++            // Kitty can defer a frame until the next terminal write. Keep
++            // updates frequent just after input, retaining the idle cadence.
++            static _Thread_local uint64_t events, active_until;
++            const uint64_t count = farsee_atomic_u64_load(&sh->input_events);
++            if (count != events && strncmp(sh->status_host, "unix:///", 8) == 0) {
++                events = count;
++                active_until = now_in + 250u;
++            }
+             if (sh->layout_active &&
+                 (last_link_status_ms == 0u ||
+-                 now_in - last_link_status_ms >= 500u)) {
++                 now_in - last_link_status_ms >= (now_in < active_until ? 30u : 500u))) {
+                 last_link_status_ms = now_in;
+                 farsee_live_shell_draw_status(sh);

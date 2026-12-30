@@ -1,0 +1,107 @@
+#[cfg(not(target_os = "linux"))]
+compile_error!("LOLI 仅支持 Linux Server，请使用 Linux 编译目标。");
+
+#[cfg(target_os = "linux")]
+mod audio;
+#[cfg(target_os = "linux")]
+mod compat;
+#[cfg(target_os = "linux")]
+mod doctor;
+#[cfg(target_os = "linux")]
+mod headless;
+#[cfg(target_os = "linux")]
+mod menu;
+#[cfg(target_os = "linux")]
+mod play;
+#[cfg(target_os = "linux")]
+mod terminal;
+#[cfg(target_os = "linux")]
+mod ui;
+
+use std::{env, process::ExitCode};
+
+const HELP: &str = "LOLI (LOLI Offers Literature Anywhere)
+
+用法  loli <命令>
+
+  -V, --version  显示版本
+  -h, --help     显示帮助
+
+Linux 服务端
+  menu           打开游戏库、会话和设置，T 进入工具，M 连接独立 SSH 播放通道
+  list           列出已登记的游戏和已有 Wine Prefix
+  headless [--size 960x540|1280x720|1920x1080] -- 程序 [参数...]
+                 在私有虚拟显示器中运行图形程序（默认 1280x720）
+  terminal [--size 同上] -- 程序 [参数...]
+                 自动使用 Kitty Graphics 或 Sixel 显示窗口，按 Ctrl+] 再按 q 退出
+  play 游戏ID [--size 同上] -- 游戏.exe [参数...] [-audio_on|-audio_off]
+                 后台启动并连接游戏，按 Ctrl+] 再按 q 断开，应用游戏菜单中的兼容设置
+                 默认静音，-audio_on 启用独立音频流，需另接播放器
+  audio          输出当前有声游戏的 Ogg Opus 流，使用独立的 ssh -T 通道
+  attach         重新连接当前游戏的画面和输入
+  status         查询后台游戏状态
+  wine 游戏ID [Wine程序绝对路径 | --reset]
+                 查询或设置该游戏的 Wine，--reset 恢复全局默认或 PATH 中的 wine
+                 游戏库 V 管理版本，C 兼容性管理，F 视频解码、转码和 SSH 帧率
+                 游戏设置 11 修复依赖并选择图形后端，C 自动试配，L 诊断，Y 应用推荐
+  cwd 游戏ID [game | --reset]
+                 查询工作目录模式，game 固定为 C:\\Game，--reset 恢复 Wine 默认
+  doctor [--audio] 检查游戏运行所需的外部程序，可选检查有声模式";
+
+fn main() -> ExitCode {
+    let mut args = env::args_os().skip(1);
+    let command = args.next().unwrap_or_else(|| {
+        #[cfg(target_os = "linux")]
+        if menu::interactive() {
+            return "menu".into();
+        }
+        "--help".into()
+    });
+    #[cfg(target_os = "linux")]
+    if let Some(mode @ ("headless" | "terminal" | "play" | "attach" | "status" | "audio")) =
+        command.to_str()
+    {
+        return headless::run(mode, args.collect());
+    }
+    match (command.to_str(), args.next()) {
+        #[cfg(target_os = "linux")]
+        (Some(mode @ ("menu" | "list")), None) => {
+            if let Err(error) = menu::run(mode) {
+                eprintln!("loli  {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        (Some(mode @ ("wine" | "cwd")), Some(id)) if play::valid_id(&id) && args.len() <= 1 => {
+            let result = match (mode, args.next()) {
+                ("wine", Some(value)) => play::set_wine(&id, &value),
+                ("wine", None) => play::wine(&id).map(|path| println!("{}", path.display())),
+                (_, None) => play::game_cwd(&id)
+                    .map(|on| println!("{}", if on { r"C:\Game" } else { "default" })),
+                (_, Some(value)) if value == "game" => play::set_game_cwd(&id, true),
+                (_, Some(value)) if value == "--reset" => play::set_game_cwd(&id, false),
+                _ => {
+                    eprintln!("{HELP}");
+                    return ExitCode::from(2);
+                }
+            };
+            if let Err(error) = result {
+                eprintln!("loli  {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        (Some("doctor"), None) => return doctor::run(false),
+        #[cfg(target_os = "linux")]
+        (Some("doctor"), Some(flag)) if flag == "--audio" && args.len() == 0 => {
+            return doctor::run(true);
+        }
+        (Some("-V" | "--version"), None) => println!("loli {}", env!("CARGO_PKG_VERSION")),
+        (Some("-h" | "--help"), None) => println!("{HELP}"),
+        _ => {
+            eprintln!("命令或参数无效。\n{HELP}");
+            return ExitCode::from(2);
+        }
+    }
+    ExitCode::SUCCESS
+}

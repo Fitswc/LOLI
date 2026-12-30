@@ -1,0 +1,468 @@
+--- a/src/app/cli_args.c
++++ b/src/app/cli_args.c
+@@ -535,10 +535,10 @@
+             }
+             if (strcmp(val, "auto") != 0 && strcmp(val, "kitty") != 0 &&
+                 strcmp(val, "kitty-shm") != 0 &&
+-                strcmp(val, "kitty-direct") != 0 &&
++                strcmp(val, "kitty-direct") != 0 && strcmp(val, "sixel") != 0 &&
+                 strcmp(val, "null") != 0) {
+                 set_err_got(errbuf, errbuf_cap, "--presenter",
+-                            "auto|kitty|kitty-direct|kitty-shm|null", val);
++                            "auto|kitty|kitty-direct|kitty-shm|sixel|null", val);
+                 return 2;
+             }
+             if (!copy_field(out->presenter, sizeof out->presenter, val)) {
+@@ -916,7 +916,7 @@
+     fprintf(out, "    Cursor (%d)\n", RFB_ENCODING_CURSOR);
+     fprintf(out, "    DesktopSize (%d)\n", RFB_ENCODING_DESKTOPSIZE);
+     fprintf(out, "  Canonical framebuffer: RGBA8 (32bpp, depth 24)\n");
+-    fprintf(out, "  Presenters: null, kitty-direct, kitty-shm\n");
++    fprintf(out, "  Presenters: null, kitty-direct, kitty-shm, sixel\n");
+     fprintf(out, "  Crypto providers:\n");
+     fprintf(out, "    OpenSSL 3.x: Apple auth on macOS and Linux; "
+                  "classic VNC auth on Linux\n");
+@@ -975,7 +975,7 @@
+     fprintf(out, "  --apple-wake-keys on|off\n");
+     fprintf(out, "                        allow automatic wake click/keys (default: on)\n");
+     fprintf(out,
+-            "  --presenter auto|kitty|kitty-direct|kitty-shm|null\n");
++            "  --presenter auto|kitty|kitty-direct|kitty-shm|sixel|null\n");
+     fprintf(out, "                        RDP local: auto/kitty = kitty-shm (POSIX shm;\n");
+     fprintf(out, "                        pixels do not cross the TTY). Use kitty-direct\n");
+     fprintf(out, "                        only if you need base64-over-TTY (slow).\n");
+--- a/include/farsee/kitty_tile.h
++++ b/include/farsee/kitty_tile.h
+@@ -96,6 +96,11 @@
+     // Packed as one atomic u64 (cols high 32, rows low 32) so present never
+     // observes a torn (new_cols, old_rows) pair under concurrent zoom.
+     farsee_atomic_u64 place_cells;
++    uint16_t sixel_cw, sixel_ch; // Zero for Kitty. Immutable while presenting.
++    bool sixel_pixel_mouse;
++    // Published by refresh_layout and read by present under the same io_mu.
++    uint32_t sixel_width, sixel_height, sixel_left;
++    bool sixel_clear;
+ 
+     // --- Output sink ---
+     // The presenter appends Kitty escape sequences here. The session loop
+--- a/include/farsee/term_mouse_map.h
++++ b/include/farsee/term_mouse_map.h
+@@ -49,6 +49,7 @@
+     // even when mx/my are small enough to look like cell indices. Without
+     // this, top-left menu-bar clicks (e.g. Apple logo) mis-map as cells.
+     bool sgr_pixel_coords;
++    bool sixel; // Sixel displays the exact raster rather than stretching to whole cells.
+ } farsee_term_layout;
+ 
+ // Clamp scale_pct into [MIN, MAX]. 0 → MAX (100% fit).
+@@ -59,7 +60,7 @@
+ void farsee_term_layout_set_cell_size(farsee_term_layout *L);
+ 
+ // Compute aspect-preserving fit of desk_* into avail_cols × avail_rows,
+-// then apply scale_pct. Fills place_*, disp_*, origin_*=0. Safe for NULL.
++// then apply scale_pct. Sixel is horizontally centred. Safe for NULL.
+ void farsee_term_layout_aspect_fit(farsee_term_layout *L);
+ 
+ // Map one SGR report (1-based cell or pixel coords) to desktop pixels.
+--- a/src/app/live_presenter.c
++++ b/src/app/live_presenter.c
+@@ -5,6 +5,8 @@
+ #include "app/live_presenter.h"
+ 
+ #include <stddef.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #define LIVE_KITTY_OUTPUT_LIMIT ((size_t)64u * 1024u * 1024u)
+@@ -25,7 +27,7 @@
+         return FARSEE_LIVE_PRESENTER_NULL;
+     }
+     if (protocol == FARSEE_LIVE_PRESENTER_RFB) {
+-        if (strcmp(name, "kitty") == 0 ||
++        if (strcmp(name, "kitty") == 0 || strcmp(name, "sixel") == 0 ||
+             strcmp(name, "kitty-direct") == 0) {
+             return FARSEE_LIVE_PRESENTER_KITTY_DIRECT;
+         }
+@@ -143,6 +145,19 @@
+             &owner->kitty, allocator, &owner->kitty_out, tile_edge,
+             owner->kind == FARSEE_LIVE_PRESENTER_KITTY_SHM,
+             /*request_ack=*/false);
++        if (name != NULL && strcmp(name, "sixel") == 0) {
++            const char *cell = getenv("LOLI_SIXEL_CELL");
++            unsigned w, h;
++            if (cell == NULL || sscanf(cell, "%3ux%3u", &w, &h) != 2 ||
++                w < 1 || h < 1 || w > 256 || h > 256) {
++                w = 8;
++                h = 16;
++            }
++            owner->kitty.sixel_cw = (uint16_t)w;
++            owner->kitty.sixel_ch = (uint16_t)h;
++            const char *pixel = getenv("LOLI_SIXEL_PIXEL_MOUSE");
++            owner->kitty.sixel_pixel_mouse = pixel != NULL && strcmp(pixel, "1") == 0;
++        }
+         owner->v1 = (rfb_presenter){
+             .ops = &rfb_kitty_tile_ops,
+             .ctx = &owner->kitty,
+--- a/src/app/live_shell.c
++++ b/src/app/live_shell.c
+@@ -48,6 +48,7 @@
+     }
+     memset(s, 0, sizeof(*s));
+     s->tty_fd = -1;
++    s->last_desk_x = s->last_desk_y = -1; // First press may be at (0, 0).
+     s->status_rows = (status_rows > 0u) ? status_rows : 1u;
+     farsee_live_shell_set_view_scale(s, FARSEE_VIEW_SCALE_DEFAULT_PCT);
+     farsee_live_shell_set_term_geom(s, 80u, 24u, 0u, 0u);
+@@ -284,7 +285,9 @@
+     //     (same device is fine — second write is idempotent)
+     // Never write enables only to one and read the other if they differ.
+     if (s->want_mouse) {
+-        const char *en = rfb_sgr_mouse_enable_seq();
++        const char *en = s->kitty != NULL && s->kitty->sixel_cw && !s->kitty->sixel_pixel_mouse
++            ? "\033[?1000h\033[?1002h\033[?1003h\033[?1006h\033[?1016l"
++            : rfb_sgr_mouse_enable_seq();
+         if (en != NULL) {
+             const size_t n = strlen(en);
+             if (isatty(STDOUT_FILENO)) {
+@@ -459,8 +462,8 @@
+         // A private socket has no TCP port. Leave room for controls on narrow terminals.
+         const char *prefix = farsee_live_demux_leader_is_armed(&s->demux)
+                                  ? "esc cancel" : L;
+-        n = snprintf(line, sizeof line, "loli  %s  q quit  +/- zoom%s",
+-                     prefix, extra);
++        n = snprintf(line, sizeof line, "loli%s  %s  q quit  +/- zoom%s",
++                     s->kitty != NULL && s->kitty->sixel_cw ? " sixel" : "", prefix, extra);
+     } else if (farsee_live_demux_leader_is_armed(&s->demux)) {
+         if (s->show_suspend && s->show_zoom) {
+             n = snprintf(
+@@ -532,6 +535,20 @@
+             "  \033[2m·\033[0m  \033[1m%s\033[0m \033[2mq\033[0m quit%s",
+             proto, host, port, L, extra);
+     }
++    if (s->kitty != NULL && s->kitty->sixel_cw) {
++        uint16_t cols = 0, rows = 0;
++        (void)farsee_live_shell_get_term_geom(s, &cols, &rows, NULL, NULL);
++        if (rows <= 1 || cols <= 1) {
++            shell_io_unlock(s);
++            return;
++        }
++        // Never let the status wrap at the bottom margin, even during a resize.
++        if (n >= (int)cols) {
++            n = snprintf(line, sizeof line, "loli sixel  %u%%  %s  q quit  +/- zoom",
++                         farsee_live_shell_view_scale(s), L);
++            if (n >= (int)cols) n = (int)cols - 1;
++        }
++    }
+     // Compose park + clear + body (+ log park) into one write so a short
+     // nonblocking write cannot land mid-CSI over the image.
+     {
+@@ -618,6 +635,11 @@
+     L.term_rows = s->term_rows > 0u ? s->term_rows : 24u;
+     L.term_pw = s->term_pw;
+     L.term_ph = s->term_ph;
++    if (s->kitty != NULL && s->kitty->sixel_cw) {
++        L.sixel = true;
++        L.cell_w = s->kitty->sixel_cw;
++        L.cell_h = s->kitty->sixel_ch;
++    }
+     L.desk_w = s->desk_w;
+     L.desk_h = s->desk_h;
+     L.avail_cols = L.term_cols;
+@@ -629,6 +651,14 @@
+     L.scale_pct = farsee_live_shell_view_scale(s);
+     farsee_live_shell_set_view_scale(s, L.scale_pct);
+     farsee_term_layout_aspect_fit(&L);
++    if (L.sixel) {
++        rfb_kitty_tile *kt = s->kitty;
++        kt->sixel_left = (uint32_t)L.origin_x / kt->sixel_cw;
++        kt->sixel_width = (uint32_t)L.disp_w_px;
++        kt->sixel_height = (uint32_t)L.disp_h_px;
++        // Queue the erase with the next image, even if the old frame is draining.
++        kt->sixel_clear = true;
++    }
+     s->place_cols = L.place_cols;
+     s->place_rows = L.place_rows;
+     {
+@@ -652,7 +682,7 @@
+     }
+     shell_io_unlock(s);
+     if (apply_kitty) {
+-        if (s->kitty != NULL) {
++        if (s->kitty != NULL && !L.sixel) {
+             // Do not emit CSI while a Kitty APC remainder is pending.
+             // Read length under io_mu directly — never call kitty_pending
+             // while holding the non-recursive lock; that would deadlock.
+@@ -750,6 +780,11 @@
+     L.term_rows = s->term_rows;
+     L.term_pw = s->term_pw;
+     L.term_ph = s->term_ph;
++    if (s->kitty != NULL && s->kitty->sixel_cw) {
++        L.sixel = true;
++        L.cell_w = s->kitty->sixel_cw;
++        L.cell_h = s->kitty->sixel_ch;
++    }
+     L.desk_w = s->desk_w;
+     L.desk_h = s->desk_h;
+     // Prefer packed place_cells so concurrent present cannot race plain
+@@ -765,8 +800,8 @@
+     L.disp_h_px = s->disp_h_px;
+     L.origin_x = s->img_origin_x;
+     L.origin_y = s->img_origin_y;
+-    // live_shell enables DECSET 1016 with mouse — reports are terminal pixels.
+-    L.sgr_pixel_coords = (s->mouse_enabled || s->want_mouse);
++    L.sgr_pixel_coords = (s->mouse_enabled || s->want_mouse) &&
++                         (!L.sixel || s->kitty->sixel_pixel_mouse);
+     farsee_term_layout_set_cell_size(&L);
+     if (L.place_cols == 0u || L.place_rows == 0u || L.disp_w_px < 1 ||
+         L.disp_h_px < 1) {
+@@ -937,6 +972,16 @@
+         btns = (uint8_t)(btns | (uint8_t)FARSEE_BUTTON_RIGHT);
+     }
+     shell_note_input(s);
++    // WayVNC initially caches (0,0) even if the compositor's pointer is elsewhere.
++    // Establish a distinct position before the first event at that exact pixel.
++    if (s->last_desk_x < 0 && x == 0 && y == 0 && s->desk_w > 1u &&
++        !s->ops->inject_pointer(s->ops_user, 1, 0, 0u, 0, 0))
++        return;
++    // WayVNC can deliver the button before motion from the same RFB event.
++    if ((btns != s->last_buttons || ev->wheel_v || ev->wheel_h) &&
++        (x != s->last_desk_x || y != s->last_desk_y) &&
++        !s->ops->inject_pointer(s->ops_user, x, y, s->last_buttons, 0, 0))
++        return;
+     if (s->ops->inject_pointer(s->ops_user, x, y, btns, (int)ev->wheel_v,
+                                (int)ev->wheel_h)) {
+         s->last_desk_x = x;
+--- a/src/input/term_mouse_map.c
++++ b/src/input/term_mouse_map.c
+@@ -25,6 +25,7 @@
+     if (L == NULL) {
+         return;
+     }
++    if (L->cell_w > 0 && L->cell_h > 0) return;
+     int32_t cw = 8;
+     int32_t ch = 16;
+     if (L->term_cols > 0u && L->term_pw > 0u) {
+@@ -119,8 +120,7 @@
+     if (L->place_rows > rows) {
+         L->place_rows = rows;
+     }
+-    // Image at home (0,0); RFB/RDP clear+home before Kitty place.
+-    L->origin_x = 0;
++    L->origin_x = L->sixel ? (int32_t)((cols - L->place_cols) / 2u) * cw : 0;
+     L->origin_y = 0;
+ }
+ 
+@@ -139,7 +139,8 @@
+     // pixels. With DECSET 1016, reports are *always* 1-based terminal
+     // pixels — including the top-left band where mx/my are small and would
+     // otherwise be mistaken for cell indices (Apple menu / title clicks).
+-    const bool pixel_mode =
++    if (L->sixel && (mx < 1 || my < 1)) return false;
++    const bool pixel_mode = L->sixel ? L->sgr_pixel_coords :
+         L->sgr_pixel_coords ||
+         (L->term_cols > 0u && mx > (int32_t)L->term_cols + 1) ||
+         (L->term_rows > 0u && my > (int32_t)L->term_rows + 1);
+@@ -153,12 +154,11 @@
+         term_x = mx > 0 ? mx - 1 : 0;
+         term_y = my > 0 ? my - 1 : 0;
+     } else {
+-        // Cell mode: map to the cell's top-left + a small inset (not centre).
+-        // Centre mapping pushed row-0 clicks below the macOS menu bar.
++        // Aim at the centre of the reported cell.
+         const int32_t col = mx > 0 ? mx - 1 : 0;
+         const int32_t row = my > 0 ? my - 1 : 0;
+-        const int32_t inset_x = cw > 2 ? 1 : 0;
+-        const int32_t inset_y = ch > 2 ? 1 : 0;
++        const int32_t inset_x = cw / 2;
++        const int32_t inset_y = ch / 2;
+         term_x = col * cw + inset_x;
+         term_y = row * ch + inset_y;
+     }
+@@ -168,6 +168,17 @@
+     // menu bar / corners systematically miss.
+     int32_t place_w = cw * (L->place_cols > 0u ? (int32_t)L->place_cols : 1);
+     int32_t place_h = ch * (L->place_rows > 0u ? (int32_t)L->place_rows : 1);
++    if (L->sixel) {
++        place_w = L->disp_w_px;
++        place_h = L->disp_h_px;
++        if (!pixel_mode) {
++            // The last column/row can be only partly covered by the raster.
++            const int32_t rx = L->origin_x + place_w - (term_x - cw / 2);
++            const int32_t ry = L->origin_y + place_h - (term_y - ch / 2);
++            if (rx > 0 && rx < cw) term_x += rx / 2 - cw / 2;
++            if (ry > 0 && ry < ch) term_y += ry / 2 - ch / 2;
++        }
++    }
+     if (place_w < 1) {
+         place_w = 1;
+     }
+--- a/src/present/kitty_tile.c
++++ b/src/present/kitty_tile.c
+@@ -12,6 +12,8 @@
+ #include "farsee/kitty_protocol.h"
+ #include "farsee/kitty_shm.h"
+ 
++#include <sixel/sixel.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/mman.h>
+@@ -248,11 +250,72 @@
+     }
+ }
+ 
++// Encode into the same bounded, nonblocking queue as Kitty. Never publish
++// a partial DCS on allocation failure or a rejected write.
++typedef struct {
++    rfb_buffer *out;
++    rfb_error error;
++} sixel_sink;
++
++static int sixel_write(char *data, int size, void *ctx)
++{
++    sixel_sink *sink = ctx;
++    if (sink->error == RFB_OK && size > 0)
++        sink->error = rfb_buffer_append(sink->out, data, (size_t)size);
++    return sink->error == RFB_OK ? size : -1;
++}
++
++static rfb_error present_sixel(rfb_kitty_tile *kt, const rfb_framebuffer *fb)
++{
++    const uint32_t w = kt->sixel_width, h = kt->sixel_height;
++    if (!w || !h || w > 4096u || h > 4096u || !fb->width || !fb->height)
++        return RFB_ERR_LIMIT;
++    uint8_t *rgb = kt->alloc->alloc(kt->alloc, (size_t)w * h * 3u);
++    if (rgb == NULL) return RFB_ERR_NOMEM;
++    for (uint32_t y = 0; y < h; ++y) {
++        const uint8_t *row = rfb_framebuffer_pixel_c(fb, 0, y * fb->height / h);
++        for (uint32_t x = 0; x < w; ++x)
++            memcpy(rgb + 3u * (y * w + x), row + 4u * (x * fb->width / w), 3u);
++    }
++
++    const size_t mark = rfb_buffer_length(kt->out);
++    sixel_sink sink = {kt->out, RFB_OK};
++    // Include CUP in the frame transaction. Short writes resume without a second CUP.
++    char pos[48];
++    const int len = snprintf(pos, sizeof pos, "%s\033[1;%uH",
++                             kt->sixel_clear ? "\033[2J" : "", kt->sixel_left + 1u);
++    if (len < 0 || (size_t)len >= sizeof pos) {
++        kt->alloc->free(kt->alloc, rgb);
++        return RFB_ERR_INTERNAL;
++    }
++    sixel_write(pos, len, &sink);
++    sixel_output_t *out = NULL;
++    sixel_dither_t *dither = NULL;
++    if (SIXEL_FAILED(sixel_output_new(&out, sixel_write, &sink, NULL)) ||
++        SIXEL_FAILED(sixel_dither_new(&dither, 256, NULL)) ||
++        SIXEL_FAILED(sixel_dither_initialize(dither, rgb, (int)w, (int)h,
++            SIXEL_PIXELFORMAT_RGB888, SIXEL_LARGE_AUTO, SIXEL_REP_AUTO, SIXEL_QUALITY_LOW))) {
++        sink.error = RFB_ERR_INTERNAL;
++    } else {
++        sixel_dither_set_diffusion_type(dither, SIXEL_DIFFUSE_NONE);
++        if (SIXEL_FAILED(sixel_encode(rgb, (int)w, (int)h, 3, dither, out)) &&
++            sink.error == RFB_OK)
++            sink.error = RFB_ERR_INTERNAL;
++    }
++    if (dither) sixel_dither_unref(dither);
++    if (out) sixel_output_unref(out);
++    kt->alloc->free(kt->alloc, rgb);
++    if (sink.error != RFB_OK) rfb_buffer_truncate(kt->out, mark);
++    else kt->sixel_clear = false;
++    return sink.error;
++}
++
+ // --- close / resize / delete_all / present (filled in by later cycles) --
+ 
+ void rfb_kitty_tile_delete_all(rfb_kitty_tile *kt)
+ {
+     if (kt == NULL) return;
++    if (kt->sixel_cw) return;
+     // Emit delete-image commands for the whole grid range (best-effort).
+     // The terminal removes all placements of these image IDs.
+     if (kt->out != NULL && kt->tile_count > 0 && !kt->whole_frame_mode) {
+@@ -481,6 +544,8 @@
+         return RFB_OK;
+     }
+ 
++    // Exactly one DCS per frame regardless of the Kitty tile grid.
++    if (kt->sixel_cw) return present_sixel(kt, fb);
+     // Fold the incoming damage into the dirty bitmap before presenting, so
+     // that a single present() call handles both "mark then present" and
+     // "present with damage" usage. This is idempotent coalescing: tiles
+--- a/src/app/rfb_live.c
++++ b/src/app/rfb_live.c
+@@ -200,6 +200,7 @@
+     farsee_atomic_int force_repaint; // zoom/layout: re-show same gen
+     // Emit one home CSI per APC batch; do not prepend another after full home.
+     bool need_home;
++    farsee_atomic_int *stop;
+ } rfb_live_present_ctx;
+ 
+ static bool rfb_live_on_frame(void *user, const farsee_frame_view *v)
+@@ -319,14 +320,26 @@
+         prefix = home;
+         prefix_len = sizeof(home) - 1u;
+     }
+-    const bool drained = farsee_drain_kitty_out_with_prefix(
++    bool drained = farsee_drain_kitty_out_with_prefix(
+         p->kitty_out, STDOUT_FILENO, (sh != NULL) ? sh->io_mu : NULL, prefix,
+         prefix_len);
++    // Sixel queues its own position. Finish the current frame before
++    // acquiring the latest one, so a slow PTY cannot accumulate stale frames.
++    if (sh != NULL && sh->kitty != NULL && sh->kitty->sixel_cw) {
++        struct pollfd tty = { .fd = STDOUT_FILENO, .events = POLLOUT };
++        while (!drained && !farsee_atomic_int_load_nonzero(p->stop)) {
++            const int ready = poll(&tty, 1, 20);
++            if (ready < 0 && errno != EINTR) break;
++            if (ready > 0)
++                drained = farsee_drain_kitty_out(p->kitty_out, STDOUT_FILENO, sh->io_mu);
++        }
++    }
+     // A full drain means the next APC batch needs home; a partial residual
+     // must not be re-homed.
+     p->need_home = drained;
+     if (sh != NULL && sh->layout_active && drained) {
+         const bool refresh_status =
++            (sh->kitty != NULL && sh->kitty->sixel_cw) ||
+             (p->present_count <= 3u) || ((p->present_count % 15u) == 0u);
+         if (refresh_status) {
+             farsee_live_shell_draw_status(sh);
+@@ -348,6 +361,7 @@
+     farsee_mt_terminal *terminal)
+ {
+     rfb_live_present_ctx *p = (rfb_live_present_ctx *)user;
++    if (p != NULL) p->stop = stop;
+     const uint32_t interval =
+         (p != NULL && p->interval_ms > 0u) ? p->interval_ms : 33u;
+     return farsee_mt_present_loop(
+@@ -887,6 +901,8 @@
+             }
+         }
+         ui.shell.kitty = farsee_live_presenter_kitty(&presenter);
++        if (ui.shell.kitty != NULL && ui.shell.kitty->sixel_cw)
++            ui.shell.status_rows = 1u;
+         ui.shell.layout_active = true;
+         (void)farsee_live_shell_refresh_layout(&ui.shell, /*apply_kitty=*/false);
+         rfb_kitty_tile_set_place_cells(
+--- a/src/app/rfb_live_ui.c
++++ b/src/app/rfb_live_ui.c
+@@ -166,13 +166,18 @@
+     if (next > (int32_t)FARSEE_VIEW_SCALE_MAX_PCT) {
+         next = (int32_t)FARSEE_VIEW_SCALE_MAX_PCT;
+     }
++    // Sixel has one status row and no separate log row. Its status already
++    // includes the zoom, and stderr may be the same PTY as an in-flight DCS.
++    const bool sixel = shell->kitty != NULL && shell->kitty->sixel_cw;
+     if ((uint32_t)next == farsee_live_shell_view_scale(shell)) {
++        if (sixel) return;
+         rfb_live_log(ui, "view scale already %u%%\n",
+                      (unsigned)farsee_live_shell_view_scale(shell));
+         return;
+     }
+     farsee_live_shell_set_view_scale(shell, (uint32_t)next);
+     (void)farsee_live_shell_refresh_layout(shell, true);
++    if (sixel) return;
+     rfb_live_log(ui, "view scale %u%%  (%ux%u cells)\n",
+                  (unsigned)farsee_live_shell_view_scale(shell),
+                  (unsigned)shell->place_cols, (unsigned)shell->place_rows);
