@@ -243,8 +243,16 @@ fn details(root: &Path, id: &str) -> io::Result<()> {
             game
         }
     };
+    let mut advanced = false;
     loop {
-        let page = screen(&fmt_ui!("Game settings  /  {id}", "游戏设置  /  {id}"));
+        let page = screen(&format!(
+            "{}  /  {id}",
+            if advanced {
+                tr("Advanced settings", "高级设置")
+            } else {
+                tr("Game", "游戏")
+            }
+        ));
         let cwd = play::game_cwd(id.as_ref())?;
         let wine = wine_label(id.as_ref());
         let region = game
@@ -252,84 +260,126 @@ fn details(root: &Path, id: &str) -> io::Result<()> {
             .locale()
             .map(|locale| format!("{locale} / {}", game.compat.codepage))
             .unwrap_or_else(|| tr("Inherit", "继承启动环境").into());
-        let args = if game.args.is_empty() {
-            tr("None", "无").into()
+        if advanced {
+            let args = if game.args.is_empty() {
+                tr("None", "无").into()
+            } else {
+                format!("{:?}", game.args)
+            };
+            page.section(tr("Launch and display", "启动与显示"));
+            page.field(
+                1,
+                tr("Executable", "启动程序"),
+                &game
+                    .exe
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .escape_debug()
+                    .to_string(),
+            );
+            page.field(2, tr("Resolution", "分辨率"), &game.size);
+            page.field(
+                3,
+                tr("Audio", "声音"),
+                if game.audio {
+                    tr("On / SSH stream", "开启 / SSH 音频流")
+                } else {
+                    tr("Muted", "静音")
+                },
+            );
+            page.field(4, "Wine", &wine);
+            page.field(
+                5,
+                tr("Work dir", "工作目录"),
+                if cwd {
+                    r"C:\Game"
+                } else {
+                    tr("Default", "默认")
+                },
+            );
+            page.section(tr("Compatibility", "兼容性管理"));
+            page.field(6, tr("Code page", "区域代码页"), &region);
+            page.field(7, tr("Font map", "字体映射"), &game.compat.fonts);
+            page.field(8, tr("DLL order", "DLL 顺序"), &game.compat.dlls);
+            page.field(9, tr("Libraries", "运行库依赖"), &game.compat.requires);
+            page.field(10, tr("Arguments", "启动参数"), &args);
+            page.field(
+                11,
+                tr("Manage", "管理"),
+                tr("Runtimes, libs, GPU", "运行时、依赖与图形"),
+            );
+            page.section(tr("Testing and diagnostics", "试配与诊断"));
+            page.grid(&[
+                ("C", tr("Auto-detect", "自动寻找配置")),
+                ("Y", tr("Apply best", "应用推荐")),
+                ("H", tr("Verify", "人工验收")),
+                ("L", tr("Reports", "诊断记录")),
+                ("F", tr("Video and FPS", "视频与帧率")),
+                ("0", tr("Reset settings", "恢复默认配置")),
+            ]);
+            println!(
+                "{}",
+                fmt_ui!(
+                    "\n{} Play    {} Back to game",
+                    "\n{} 启动游戏    {} 返回游戏页",
+                    key("P"),
+                    key("B")
+                )
+            );
+            println!(
+                "{}",
+                tr(
+                    "Changes are saved for the next launch.",
+                    "设置即时保存，下次启动生效。"
+                )
+            );
         } else {
-            format!("{:?}", game.args)
-        };
-        page.section(tr("Launch and display", "启动与显示"));
-        page.field(
-            1,
-            tr("Executable", "启动程序"),
-            &game
-                .exe
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .escape_debug()
-                .to_string(),
-        );
-        page.field(2, tr("Resolution", "分辨率"), &game.size);
-        page.field(
-            3,
-            tr("Audio", "声音"),
-            if game.audio {
-                tr("On / SSH stream", "开启 / SSH 音频流")
-            } else {
-                tr("Muted", "静音")
-            },
-        );
-        page.field(4, "Wine", &wine);
-        page.field(
-            5,
-            tr("Work dir", "工作目录"),
-            if cwd {
-                r"C:\Game"
-            } else {
-                tr("Default", "默认")
-            },
-        );
-        page.section(tr("Compatibility", "兼容性管理"));
-        page.field(6, tr("Code page", "区域代码页"), &region);
-        page.field(7, tr("Font map", "字体映射"), &game.compat.fonts);
-        page.field(8, tr("DLL order", "DLL 顺序"), &game.compat.dlls);
-        page.field(9, tr("Libraries", "运行库依赖"), &game.compat.requires);
-        page.field(10, tr("Arguments", "启动参数"), &args);
-        page.field(
-            11,
-            tr("Manage", "管理"),
-            tr("Runtimes, libs, GPU", "运行时、依赖与图形"),
-        );
-        page.section(tr("Testing and diagnostics", "试配与诊断"));
-        page.grid(&[
-            ("C", tr("Auto-detect", "自动寻找配置")),
-            ("Y", tr("Apply best", "应用推荐")),
-            ("H", tr("Verify", "人工验收")),
-            ("L", tr("Reports", "诊断记录")),
-            ("F", tr("Video and FPS", "视频与帧率")),
-            ("0", tr("Reset settings", "恢复默认配置")),
-        ]);
-        println!(
-            "{}",
-            fmt_ui!(
-                "\n{} Play    {} Back to library",
-                "\n{} 启动游戏    {} 返回游戏库",
-                key("P"),
-                key("B")
-            )
-        );
-        println!(
-            "{}",
-            tr(
-                "Changes are saved for the next launch.",
-                "设置即时保存，下次启动生效。"
-            )
-        );
+            page.section(tr("Play", "游玩"));
+            println!("{}  {}", key("P"), tr("Start game", "启动游戏"));
+            page.section(tr("Picture and sound", "画面与声音"));
+            page.field(2, tr("Resolution", "分辨率"), &game.size);
+            page.field(
+                3,
+                tr("Audio", "声音"),
+                if game.audio {
+                    tr("On / SSH stream", "开启 / SSH 音频流")
+                } else {
+                    tr("Muted", "静音")
+                },
+            );
+            page.section(tr("Setup", "设置"));
+            println!("Wine  {wine}");
+            println!(
+                "{}  {}",
+                tr("Compatibility", "兼容设置"),
+                if game.compat == Compat::default() {
+                    tr("Default", "默认")
+                } else {
+                    tr("Custom", "自定义")
+                }
+            );
+            page.grid(&[
+                ("C", tr("Auto-detect", "自动寻找配置")),
+                ("F", tr("Video and FPS", "视频与帧率")),
+                ("X", tr("Advanced", "高级设置")),
+                ("E", tr("Environment", "运行环境")),
+                ("B", tr("Back", "返回游戏库")),
+            ]);
+        }
         let mut next = game.clone();
         match prompt(tr("Select a setting or action", "输入编号修改，或输入操作"))?
             .to_ascii_lowercase()
             .as_str()
         {
+            "x" => {
+                advanced = !advanced;
+                continue;
+            }
+            "b" | "" if advanced => {
+                advanced = false;
+                continue;
+            }
             "p" => return launch("play", Some(id), game.exe, game.size, game.args, game.audio),
             "b" | "" => return Ok(()),
             "1" => {
@@ -346,8 +396,17 @@ fn details(root: &Path, id: &str) -> io::Result<()> {
             "4" => {
                 set_wine(id.as_ref())?;
             }
-            key @ ("11" | "c" | "f" | "l" | "y" | "h" | "0") => {
-                play::manage(root, Some(id), None, if key == "11" { "" } else { key })?;
+            key @ ("11" | "c" | "f" | "l" | "y" | "h" | "0" | "e") => {
+                play::manage(
+                    root,
+                    Some(id),
+                    None,
+                    match key {
+                        "11" => "",
+                        "e" => "prefix",
+                        _ => key,
+                    },
+                )?;
                 game = load(&path)?
                     .ok_or_else(|| io::Error::other(tr("Game config removed", "游戏配置已移除")))?;
                 continue;
@@ -633,6 +692,8 @@ fn tools(root: &Path) -> io::Result<()> {
         ("5", tr("Quick play", "临时启动游戏")),
     ];
     let settings = [
+        ("V", tr("Runtimes", "运行时与依赖")),
+        ("E", tr("Environments", "运行环境")),
         ("6", tr("Wine and paths", "Wine 与目录")),
         ("7", tr("All game IDs", "全部游戏 ID")),
         ("9", tr("Help / version", "帮助与版本")),
@@ -647,7 +708,7 @@ fn tools(root: &Path) -> io::Result<()> {
         "{}",
         fmt_ui!("\n{} Back to library", "\n{} 返回游戏库", key("B"))
     );
-    let choice = prompt(tr("Select a tool", "选择工具"))?;
+    let choice = prompt(tr("Select a tool", "选择工具"))?.to_ascii_uppercase();
     if matches!(choice.as_str(), "b" | "B" | "") {
         return Ok(());
     }
@@ -683,6 +744,8 @@ fn tools(root: &Path) -> io::Result<()> {
                 );
             }
         }
+        "V" => return play::manage(root, None, None, ""),
+        "E" => return play::manage(root, None, None, "prefix"),
         "3" => return temporary("terminal"),
         "4" => return temporary("headless"),
         "5" => return temporary("play"),
@@ -732,7 +795,8 @@ fn tools(root: &Path) -> io::Result<()> {
         }
         "8" => {
             page.section(tr("Session", "当前会话"));
-            println!("{}", status(true)?);
+            let current = status()?;
+            println!("{}\n\n{}", current.message, current.details);
         }
         "9" => {
             println!(
@@ -743,6 +807,8 @@ fn tools(root: &Path) -> io::Result<()> {
             page.grid(&[
                 ("A", tr("Add game", "添加游戏")),
                 ("R", tr("Resume", "恢复会话")),
+                ("S", tr("End game", "结束游戏")),
+                ("T E", tr("Environments", "运行环境")),
                 ("M", tr("Connect player", "连接播放器")),
                 ("V", tr("Runtimes", "运行时与依赖")),
                 ("C", tr("Compatibility", "兼容性管理")),
@@ -750,6 +816,8 @@ fn tools(root: &Path) -> io::Result<()> {
             ]);
             page.section(tr("Game settings", "游戏设置"));
             page.grid(&[
+                ("X", tr("Advanced", "高级设置")),
+                ("E", tr("Environment", "运行环境")),
                 ("11", tr("Compatibility", "兼容性管理")),
                 ("C", tr("Auto-detect", "自动寻找配置")),
                 ("L", tr("Reports", "诊断记录")),
@@ -828,9 +896,20 @@ fn session(mode: &str, args: Vec<std::ffi::OsString>) -> io::Result<()> {
     Ok(())
 }
 
-fn status(detailed: bool) -> io::Result<String> {
+struct Session {
+    message: String,
+    details: String,
+    active: Option<(String, String)>,
+}
+
+fn status() -> io::Result<Session> {
+    let query = || {
+        headless::status_command()
+            .args(["-p", "InvocationID"])
+            .output()
+    };
     // After Wine exits, systemd may still be releasing the one active service slot.
-    let mut result = headless::status_command().output()?;
+    let mut result = query()?;
     for _ in 0..20 {
         if !result
             .stdout
@@ -840,7 +919,7 @@ fn status(detailed: bool) -> io::Result<String> {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
-        result = headless::status_command().output()?;
+        result = query()?;
     }
     if !result.status.success() {
         return Err(io::Error::other(
@@ -858,11 +937,70 @@ fn status(detailed: bool) -> io::Result<String> {
         "active" => fmt_ui!("Running  {}", "运行中  {}", field("StatusText=")),
         state => fmt_ui!("Session status  {state}", "会话状态  {state}"),
     };
-    if detailed {
-        Ok(format!("{message}\n\n{}", text.trim_end()))
-    } else {
-        Ok(message)
+    let active = (field("ActiveState=") == "active").then(|| {
+        (
+            field("StatusText=").to_owned(),
+            field("InvocationID=").to_owned(),
+        )
+    });
+    Ok(Session {
+        message,
+        details: text.trim_end().to_owned(),
+        active,
+    })
+}
+
+pub fn stop(confirmed: bool) -> io::Result<String> {
+    let current = status()?;
+    let Some((id, instance)) = &current.active else {
+        return if current.details.lines().any(|l| l == "ActiveState=inactive") {
+            Ok(current.message)
+        } else {
+            Err(io::Error::other(tr(
+                "Session not ready. Check status.",
+                "会话状态变化中，请重新检查。",
+            )))
+        };
+    };
+    if instance.is_empty() || !play::valid_id(id.as_ref()) {
+        return Err(io::Error::other(tr(
+            "Cannot identify the session",
+            "无法识别会话",
+        )));
     }
+    if !confirmed {
+        println!(
+            "{}",
+            fmt_ui!(
+                "End {id}? Unsaved progress may be lost.",
+                "结束 {id}？未保存的进度可能丢失。"
+            )
+        );
+        if !prompt(tr("End game [y/N]", "结束游戏 [y/N]"))?.eq_ignore_ascii_case("y") {
+            return Ok(tr("Cancelled", "已取消").into());
+        }
+        if status()?.active != current.active {
+            return Err(io::Error::other(tr(
+                "Session changed. Stop cancelled.",
+                "会话已变化，取消结束。",
+            )));
+        }
+    }
+    if !std::process::Command::new("systemctl")
+        .args(["--user", "stop", "loli-game.service"])
+        .status()?
+        .success()
+        || !status()?
+            .details
+            .lines()
+            .any(|line| line == "ActiveState=inactive")
+    {
+        return Err(io::Error::other(tr(
+            "Could not confirm game stopped. Check status.",
+            "无法确认游戏已停止，请检查会话。",
+        )));
+    }
+    Ok(fmt_ui!("Game stopped: {id}", "游戏已结束：{id}"))
 }
 
 fn library(root: &Path) -> io::Result<()> {
@@ -875,12 +1013,33 @@ fn library(root: &Path) -> io::Result<()> {
         page = page.min(pages - 1);
         let visible = &ids[page * PAGE..ids.len().min((page + 1) * PAGE)];
         let ui = screen(tr("Library", "游戏库"));
-        match status(false) {
-            Ok(state) => println!("{}", fmt_ui!("Session  {state}", "会话  {state}")),
-            Err(e) => println!(
-                "{} {e}",
-                style(tr("Cannot read session", "无法读取会话"), "33")
-            ),
+        let current = status();
+        let running = match &current {
+            Ok(state) => {
+                println!("{}", state.message);
+                state.active.as_ref().map(|(id, _)| id.as_str())
+            }
+            Err(e) => {
+                println!(
+                    "{} {e}",
+                    style(tr("Cannot read session", "无法读取会话"), "33")
+                );
+                None
+            }
+        };
+        if running.is_some() {
+            ui.grid(&[
+                ("R", tr("Resume", "继续游戏")),
+                ("S", tr("End game", "结束游戏")),
+                ("M", tr("Connect player", "连接播放器")),
+            ]);
+            println!(
+                "{}",
+                tr(
+                    "Ctrl+] then q keeps the game running.",
+                    "Ctrl+] 再按 q 只断开，游戏继续运行。"
+                )
+            );
         }
         ui.section(&fmt_ui!(
             "Games  {}    Page {}/{}",
@@ -900,18 +1059,22 @@ fn library(root: &Path) -> io::Result<()> {
             );
         }
         for (i, id) in visible.iter().enumerate() {
-            let summary = match load(&config_path(root, id)) {
-                Ok(Some(game)) => format!(
-                    "{:<9}  {}",
-                    game.size,
-                    if game.audio {
-                        tr("Sound", "有声")
-                    } else {
-                        tr("Muted", "静音")
-                    }
-                ),
-                Ok(None) => style(tr("Select EXE", "待选启动程序"), "33"),
-                Err(_) => style(tr("Invalid config", "配置异常"), "33"),
+            let summary = if running == Some(id.as_str()) {
+                style(tr("Running", "运行中"), "32")
+            } else {
+                match load(&config_path(root, id)) {
+                    Ok(Some(game)) => format!(
+                        "{:<9}  {}",
+                        game.size,
+                        if game.audio {
+                            tr("Sound", "有声")
+                        } else {
+                            tr("Muted", "静音")
+                        }
+                    ),
+                    Ok(None) => style(tr("Select EXE", "待选启动程序"), "33"),
+                    Err(_) => style(tr("Invalid config", "配置异常"), "33"),
+                }
             };
             ui.game(i + 1, id, &summary);
         }
@@ -921,29 +1084,14 @@ fn library(root: &Path) -> io::Result<()> {
                 ("P", tr("Previous page", "上一页")),
             ]);
         }
-        ui.section(tr("Games and sessions", "游戏与会话"));
-        ui.grid(&[
-            ("A", tr("Add game", "添加游戏")),
-            ("R", tr("Resume", "恢复会话")),
-            ("M", tr("Connect player", "连接播放器")),
-            ("V", tr("Runtimes", "运行时与依赖")),
-            ("C", tr("Compatibility", "兼容性管理")),
-            ("F", tr("Video and FPS", "视频与帧率")),
-        ]);
         ui.section(tr("Menu", "菜单"));
         ui.grid(&[
+            ("A", tr("Add game", "添加游戏")),
             ("T", tr("Tools and help", "工具与帮助")),
-            ("Enter", tr("Refresh", "刷新")),
             ("Z", "EN/ZH"),
+            ("Enter", tr("Refresh", "刷新")),
             ("Q", tr("Exit menu", "退出菜单")),
         ]);
-        println!(
-            "{}",
-            tr(
-                "Ctrl+] then q: leave the game running.",
-                "游戏中按 Ctrl+] 再按 q，保留会话。"
-            )
-        );
         if !notice.is_empty() {
             println!("{}", style(&notice, "1;33"));
         }
@@ -956,6 +1104,7 @@ fn library(root: &Path) -> io::Result<()> {
                 continue;
             }
             "r" => session("attach", vec![]),
+            "s" => stop(false).map(|text| notice = text),
             "t" => tools(root),
             "v" => play::manage(root, None, None, ""),
             key @ ("c" | "f") => {

@@ -14,7 +14,7 @@ import tempfile
 import time
 import wave
 
-from story import play
+from story import play, wait_inactive
 
 
 def tone(path, frequency):
@@ -95,10 +95,6 @@ if __name__ == "__main__":
         finally:
             play(home, [((24, 96, 128), b"q")], attach=True)
         # The SSH viewer may exit while systemd is still stopping the audio service.
-        deadline = time.monotonic() + 5
-        while b"ActiveState=deactivating" in (state := sp.check_output(["target/debug/loli", "status"])):
-            assert time.monotonic() < deadline, state
-            time.sleep(0.1)
-        assert b"ActiveState=inactive" in state, state
+        wait_inactive()
         stopped = sp.run(["target/debug/loli", "audio"], capture_output=True, timeout=3)
         assert stopped.returncode == 1 and not stopped.stdout

@@ -208,8 +208,12 @@ def obtain(channel, version=None):
     return install(channel, version, download(url, sha, size), sha)
 
 
+def valid_game_id(value):
+    return value and not value.startswith("-") and all(c.isalnum() or c in "_-" for c in value)
+
+
 def game_id(value):
-    require(value and not value.startswith("-") and all(c.isalnum() or c in "_-" for c in value), tr("Invalid game ID", "游戏 ID 无效"))
+    require(valid_game_id(value), tr("Invalid game ID", "游戏 ID 无效"))
     return value
 
 
@@ -639,26 +643,30 @@ def repair(game, exe=None):
     require(not remaining, tr("Components still missing after repair. Check the installation log", "修复后仍缺少组件，请检查安装日志"))
 
 
-def configure(path):
+def configure(path, create=True):
     global root, store, cache, distro
     os.umask(0o077)
     root = Path(path).resolve()
+    if not create:
+        require(Path(path).absolute()==root,tr("Refusing linked data directory","拒绝使用链接数据目录"))
     store, cache = root/"runtimes", root/"cache"
     for folder in (store, cache):
         require(not folder.is_symlink(), tr("External runtime or cache folders are not allowed", "拒绝使用外部运行时或缓存目录"))
-        folder.mkdir(parents=True, exist_ok=True)
+        if create:
+            folder.mkdir(parents=True, exist_ok=True)
     info = platform.freedesktop_os_release()
     distro = info.get("UBUNTU_CODENAME", info.get("VERSION_CODENAME",""))
 
 
 @contextlib.contextmanager
 def exclusive():
-    fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY)
+    store.mkdir(parents=True,exist_ok=True)
+    fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         games = root/"games"
         games.mkdir(exist_ok=True)
-        lock = os.open(games, os.O_RDONLY | os.O_DIRECTORY)
+        lock = os.open(games, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
@@ -1648,6 +1656,181 @@ def reset_game(game):
             save_report(game,report)
 
 
+PREFIX_KINDS = {"wine":"prefixes", "proton":"proton"}
+
+
+def prefix_paths(game=None):
+    paths = {}
+    for kind,folder in PREFIX_KINDS.items():
+        parent = root/folder
+        require(not parent.is_symlink(),tr("Unsafe prefix folder","运行环境目录不安全"))
+        if not parent.exists():
+            continue
+        for p in [parent/game] if game else sorted(parent.iterdir()):
+            if p.is_symlink():
+                require(not game,tr("Refusing to delete a linked prefix","拒绝删除链接形式的运行环境"))
+                continue
+            if p.is_dir() and valid_game_id(p.name):
+                paths[(p.name,kind)] = p
+    return paths
+
+
+def prefix_busy():
+    if not store.exists():
+        return False
+    fd = os.open(store,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def prefix_info(kind, path):
+    size = int(run("du","-sx","-B1","--",path,quiet=True).split()[0])
+    print(f"{path.name}  {kind.title()}  {size/1024**2:.2f} MiB  {path}")
+
+
+def check_prefix(path):
+    require(path.resolve(strict=True)==path and path.is_dir() and shutil.rmtree.avoids_symlink_attacks,
+            tr("Unsafe prefix path","运行环境路径不安全"))
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        mount = re.sub(r"\\([0-7]{3})",lambda m:chr(int(m[1],8)),line.split()[4])
+        require(not Path(mount).is_relative_to(path),tr("Mounted folder in prefix","环境内存在挂载目录"))
+    game_dir = path/"drive_c/Game"
+    require(not game_dir.exists() or (game_dir.is_symlink() and not game_dir.resolve().is_relative_to(path)),
+            tr("Real game folder inside prefix. Move it first.","环境内有游戏原件，请先移出"))
+    for entry in (root/"games").glob("*.toml"):
+        require(entry.is_file() and not entry.is_symlink(),tr("Unsafe game config","游戏配置路径不安全"))
+        exe = Path(tomllib.loads(entry.read_text())["exe"])
+        require(not exe.is_relative_to(path) and not exe.resolve().is_relative_to(path),
+                tr("Registered game inside prefix. Move it first.","环境内有已登记的游戏，请先移出"))
+    meta = path.stat()
+    return meta.st_dev,meta.st_ino,meta.st_ctime_ns
+
+
+def check_open_files(path):
+    # Wine started outside LOLI does not take our runtime lock.
+    base = str(path)
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            if proc.stat().st_uid != os.getuid():
+                continue
+            for link in (proc/"cwd", proc/"exe", *(proc/"fd").iterdir()):
+                try:
+                    target = os.readlink(link)
+                except FileNotFoundError:
+                    continue
+                require(target != base and not target.startswith(base+"/"),
+                        tr("Prefix in use. Close programs using it first.","运行环境正在使用，请先关闭相关程序。"))
+        except (ProcessLookupError,FileNotFoundError,PermissionError):
+            continue
+
+
+def delete_prefix(game, kind=None, dry_run=False):
+    paths = prefix_paths(game)
+    require(paths,tr("No prefix found","没有运行环境"))
+    if not kind:
+        require(len(paths)==1,tr("Both prefixes exist. Specify --wine or --proton",
+                                 "存在两套环境，请指定 --wine 或 --proton"))
+        kind = next(iter(paths))[1]
+    require((game,kind) in paths,tr("Selected prefix not found","所选运行环境不存在"))
+    path = paths[game,kind]
+    require(not (root/"games").is_symlink(),tr("Unsafe games directory","游戏登记目录不安全"))
+    identity = check_prefix(path)
+    prefix_info(kind,path)
+    print(tr("Deletes this prefix, installed components and ALL saves inside it.",
+             "将永久删除此运行环境、已装组件及环境内的全部存档。"))
+    print(tr("Keeps external game files, registration, shared runtimes and other prefixes.",
+             "保留外部游戏文件、游戏登记、共享运行时及其他环境。"))
+    if dry_run:
+        print(tr("Preview only. Nothing deleted.","仅预览，未删除。"))
+        return
+    require(not prefix_busy(),tr("Game or runtime manager is busy","游戏或运行时管理正在使用"))
+    if input(tr(f"Type {game} to delete, Enter cancels > ",f"输入 {game} 确认删除，回车取消 > ")) != game:
+        print(tr("Cancelled","已取消"))
+        return
+    with exclusive():
+        require(identity==check_prefix(path),tr("Prefix changed. Cancelled.","运行环境已变化，取消删除。"))
+        check_open_files(path)
+        runner = selection(game)
+        ge = runner.is_symlink() and runner.readlink().name=="proton"
+        state = root/"graphics"/(game+".toml")
+        report = report_path(game)
+        for p in (state,report):
+            require(not p.parent.is_symlink() and not p.is_symlink() and (not p.exists() or p.is_file()),
+                    tr("Unsafe metadata path","运行环境记录路径不安全"))
+        # Keep diagnostic history but invalidate recommendations for the deleted environment.
+        data = json.loads(report.read_text()) if report.is_file() else None
+        if data is not None:
+            require(isinstance(data,dict),tr("Invalid report","诊断记录无效"))
+            data.update(signature="",state="Reset")
+            data.pop("best",None)
+        parent = os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            target = os.stat(game,dir_fd=parent,follow_symlinks=False)
+            require((target.st_dev,target.st_ino,target.st_ctime_ns)==identity,tr("Prefix changed. Cancelled.","运行环境已变化，取消删除。"))
+            shutil.rmtree(game,dir_fd=parent)
+        finally:
+            os.close(parent)
+        if ge == (kind=="proton"):
+            state.unlink(missing_ok=True)
+        if data is not None:
+            save_report(game,data)
+    print(tr("Prefix deleted","运行环境已删除"))
+
+
+def prefix_menu(game):
+    if game=="@default":
+        screen(tr("Environments","运行环境"),game)
+        paths = prefix_paths()
+        if not paths:
+            print(tr("No prefixes","暂无运行环境"))
+            input(tr("Enter to return > ","回车返回 > "))
+            return
+        for (_,kind),path in paths.items():
+            prefix_info(kind,path)
+        game = choose(sorted({key[0] for key in paths}),title=tr("Select game","选择游戏"))
+    while True:
+        screen(tr("Environment","运行环境"),game)
+        paths = prefix_paths(game)
+        for (_,kind),path in paths.items():
+            prefix_info(kind,path)
+        if not paths:
+            print(tr("No prefix. Launch to create one.","尚无运行环境，启动游戏时创建。"))
+        print(tr("Manager busy","环境管理忙碌") if prefix_busy() else tr("Manager idle","环境管理空闲"))
+        if paths:
+            print(tr("[1] Preview deletion","[1] 查看删除范围"))
+        registered = (root/"games"/(game+".toml")).is_file()
+        if registered:
+            print(tr("[2] Repair selected runtime dependencies","[2] 修复当前运行时依赖"))
+        if paths:
+            section(tr("Danger zone","危险操作"))
+            print(tr("[D] Delete prefix and saves inside","[D] 删除环境及其中存档"))
+        key = input(tr("[B] Back > ","[B] 返回 > ")).strip().lower()
+        if key in ("","b"):
+            return
+        try:
+            if key in ("1","d") and paths:
+                kind = choose([k for _,k in paths],title=tr("Select prefix","选择运行环境")) if len(paths)>1 else next(iter(paths))[1]
+                delete_prefix(game,kind,dry_run=key=="1")
+            elif key=="2" and registered:
+                with exclusive():
+                    cache.mkdir(exist_ok=True)
+                    repair(game)
+            else:
+                print(tr("Invalid option","无效选项"))
+        except SelectionCancelled:
+            continue
+        except (OSError,ValueError,KeyError,sp.SubprocessError) as e:
+            print(tr("Action failed","操作未完成"),e)
+        input(tr("Enter to return > ","回车返回 > "))
+
+
 def summary(game):
     cfg = config(game)
     exe = Path(cfg["exe"])
@@ -1826,9 +2009,26 @@ def menu(game):
 
 if __name__ == "__main__":
     try:
-        configure(sys.argv[1])
+        prefixes = os.environ.get("LOLI_PAGE")=="prefix"
+        configure(sys.argv[1],create=not prefixes)
+        if prefixes and sys.argv[2:3]==["--prefix"]:
+            if sys.argv[3:]==["list"]:
+                for (_,kind),path in prefix_paths().items():
+                    prefix_info(kind,path)
+            elif len(sys.argv)>=5 and sys.argv[3]=="delete":
+                flags = sys.argv[5:]
+                kind = next((f[2:] for f in flags if f!="--dry-run"),None)
+                delete_prefix(game_id(sys.argv[4]),kind,"--dry-run" in flags)
+            else:
+                sys.exit(2)
+            sys.exit(0)
         game = game_id(sys.argv[2]) if len(sys.argv) > 2 else "@default"
-        if len(sys.argv) == 4:
+        if prefixes:
+            try:
+                prefix_menu(game)
+            except SelectionCancelled:
+                pass
+        elif len(sys.argv) == 4:
             with exclusive():
                 repair(game, Path(sys.argv[3]))
         else:

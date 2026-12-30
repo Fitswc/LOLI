@@ -112,6 +112,15 @@ def play(home, steps, *args, attach=False, duplicate=False, expected_exit=0, aud
             child.wait()
 
 
+def wait_inactive():
+    # The viewer may exit while systemd is still reaping Wine processes.
+    deadline = time.monotonic() + 5
+    while b"ActiveState=deactivating" in (state := subprocess.check_output(["target/debug/loli", "status"], timeout=3)):
+        assert time.monotonic() < deadline, state
+        time.sleep(0.1)
+    assert b"ActiveState=inactive" in state, state
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as home:
         title, pier, signal_scene = (32, 48, 96), (24, 96, 128), (104, 56, 136)
@@ -129,7 +138,7 @@ if __name__ == "__main__":
             (pier, b"\r"), (signal_scene, b"\r"), ((128, 72, 24), b"2"),
             ((144, 48, 72), b"s"), ((72, 96, 24), b"q"),
         ], attach=True)
-        assert b"ActiveState=inactive" in subprocess.check_output(status)
+        wait_inactive()
         assert not Path(os.environ["XDG_RUNTIME_DIR"], "loli-game").exists()
         assert subprocess.run(["target/debug/loli", "attach"], capture_output=True).returncode == 1
         prefix = Path(home, "loli/prefixes/story")
@@ -144,13 +153,15 @@ if __name__ == "__main__":
             subprocess.run(["target/debug/loli", "wine", game, program],
                            env=dict(os.environ, XDG_DATA_HOME=home), check=True)
         play(home, [(title, b"l"), ((176, 64, 112), b"q")])
+        wait_inactive()
         assert runner.with_suffix(".args").read_text().splitlines() == [str(prefix), r"C:\Game\story.exe"]
         subprocess.run(["target/debug/loli", "cwd", "story", "game"],
                        env=dict(os.environ, XDG_DATA_HOME=home), check=True)
         play(home, [(title, b"l"), ((176, 64, 112), b"q")], "--check-game-cwd")
+        wait_inactive()
         assert runner.with_suffix(".args").read_text().splitlines() == [
             str(prefix), "start", "/wait", "/d", r"C:\Game", r"C:\Game\story.exe", "--check-game-cwd"]
         runner.write_text("#!/bin/sh\nsleep 1\nexit 17\n")
         play(home, [], expected_exit=17)
-        assert b"ActiveState=inactive" in subprocess.check_output(status)
+        wait_inactive()
         print("Wine + Sixel: disconnect, reconnect, exclusivity, story, save/load and cleanup OK")

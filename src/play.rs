@@ -101,13 +101,29 @@ fn runtime_lock(root: &Path, shared: bool) -> io::Result<fs::File> {
     Ok(file)
 }
 
-pub fn manage(root: &Path, id: Option<&str>, exe: Option<&Path>, page: &str) -> io::Result<()> {
+fn manager(root: &Path, page: &str) -> io::Result<Command> {
     let mut cmd = Command::new("python3");
     cmd.env("LOLI_BIN", env::current_exe()?)
         .env("LOLI_UI_LANG", tr("en", "zh"))
         .env("LOLI_PAGE", page);
     cmd.args(["-I", "-B", "-u", "-c", include_str!("../scripts/manage.py")])
         .arg(root);
+    Ok(cmd)
+}
+
+pub fn prefix(args: &[OsString]) -> io::Result<()> {
+    let status = manager(&data_home()?, "prefix")?
+        .arg("--prefix")
+        .args(args)
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other("Prefix operation failed"));
+    }
+    Ok(())
+}
+
+pub fn manage(root: &Path, id: Option<&str>, exe: Option<&Path>, page: &str) -> io::Result<()> {
+    let mut cmd = manager(root, page)?;
     if let Some(id) = id {
         cmd.arg(id);
     }

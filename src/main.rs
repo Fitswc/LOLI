@@ -40,6 +40,11 @@ Linux Server
   audio          Stream Ogg Opus over a separate ssh -T connection
   attach         Resume video and input for the running game
   status         Show background session status
+  stop [--yes]   End this user's game. Unsaved progress may be lost
+  prefix list    List Wine and Proton environments with disk usage
+  prefix delete ID [--wine|--proton] [--dry-run]
+                 Preview or type ID to delete. Saves inside will be lost
+                 Library: S stop, T then E environments. Game: X advanced, E environment
   wine ID [absolute-path-to-wine | --reset]
                  View or set Wine. --reset uses the global default or PATH
                  Library: V runtimes, C compatibility, F video and SSH frame rate
@@ -72,6 +77,11 @@ Linux 服务端
   audio          输出当前有声游戏的 Ogg Opus 流，使用独立的 ssh -T 通道
   attach         重新连接当前游戏的画面和输入
   status         查询后台游戏状态
+  stop [--yes]   结束当前用户的游戏。未保存进度可能丢失
+  prefix list    列出 Wine 和 Proton 环境及占用空间
+  prefix delete 游戏ID [--wine|--proton] [--dry-run]
+                 预览或输入 ID 确认删除，环境内存档会丢失
+                 游戏库 S 结束，T 再按 E 查看环境。游戏页 X 高级设置，E 管理环境
   wine 游戏ID [Wine程序绝对路径 | --reset]
                  查询或设置该游戏的 Wine，--reset 恢复全局默认或 PATH 中的 wine
                  游戏库 V 管理版本，C 兼容性管理，F 视频解码、转码和 SSH 帧率
@@ -96,6 +106,40 @@ fn main() -> ExitCode {
         command.to_str()
     {
         return headless::run(mode, args.collect());
+    }
+    #[cfg(target_os = "linux")]
+    if command == "stop" || command == "prefix" {
+        let args: Vec<_> = args.collect();
+        let result = match args.as_slice() {
+            [] if command == "stop" => menu::stop(false).map(|text| println!("{text}")),
+            [yes] if command == "stop" && yes == "--yes" => {
+                menu::stop(true).map(|text| println!("{text}"))
+            }
+            [list] if command == "prefix" && list == "list" => play::prefix(&args),
+            [delete, id, flags @ ..]
+                if command == "prefix"
+                    && delete == "delete"
+                    && play::valid_id(id)
+                    && flags
+                        .iter()
+                        .all(|f| f == "--wine" || f == "--proton" || f == "--dry-run")
+                    && flags.iter().filter(|f| *f == "--dry-run").count() <= 1
+                    && flags.iter().filter(|f| *f != "--dry-run").count() <= 1 =>
+            {
+                play::prefix(&args)
+            }
+            _ => {
+                eprintln!("{HELP}");
+                return ExitCode::from(2);
+            }
+        };
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("loli  {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     match (command.to_str(), args.next()) {
         #[cfg(target_os = "linux")]

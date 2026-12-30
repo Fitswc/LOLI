@@ -95,7 +95,7 @@ exec /usr/bin/wine "$@"
     evidence = (prefix / "settings").read_bytes()
     assert b"DejaVu Sans" not in evidence and b"dinput8" not in evidence
     play(home, [], menu=[
-        ("Video and FPS","c\n1\nl\nb"),
+        ("Tools and help","c\n1\nl\nb"),
         ("No trials recorded","f\n1\n2\n3\nb"),
         ("Video  Software","1\nf\n3\n2\nb\nb"),
         ("FPS cap  15","q"),
